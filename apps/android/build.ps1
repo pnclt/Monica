@@ -70,7 +70,7 @@ function Build-Apk {
     $linkedManifest = Join-Path $part 'AndroidManifest.xml'
     $manifestXml.Save($linkedManifest)
     $linkArgs = @('link', '-o', $unsigned, '-I', $platform, '--manifest', $linkedManifest, '--debug-mode',
-        '--min-sdk-version', '26', '--target-sdk-version', '34', '--version-code', '1', '--version-name', '0.1.0')
+        '--min-sdk-version', '26', '--target-sdk-version', '34', '--version-code', '2', '--version-name', '0.2.0')
     if ($ResourceDirectory) {
         $resources = Join-Path $part 'resources.zip'
         Invoke-Checked (Join-Path $buildTools 'aapt2.exe') @('compile', '--dir', $ResourceDirectory, '-o', $resources)

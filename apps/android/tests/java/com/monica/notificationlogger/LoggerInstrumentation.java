@@ -31,6 +31,8 @@ public final class LoggerInstrumentation extends Instrumentation {
         MonitorSettings settings = new MonitorSettings(app);
         Set<String> oldPackages = settings.packages();
         boolean oldEnabled = settings.isEnabled(), oldContent = settings.includesContent();
+        boolean oldService = settings.isServiceEnabled();
+        int oldComponent = app.getPackageManager().getComponentEnabledSetting(MonitorController.component(app));
         String oldAccess = Settings.Secure.getString(app.getContentResolver(), "enabled_notification_listeners");
         boolean hadAccess = oldAccess != null && oldAccess.contains("com.monica.notificationlogger/");
         Bundle result = new Bundle();
@@ -39,6 +41,7 @@ public final class LoggerInstrumentation extends Instrumentation {
             settings.setPackages(Collections.singleton("com.android.shell"));
             settings.setEnabled(true);
             settings.setIncludesContent(true);
+            MonitorController.setServiceEnabled(app, true);
             shell("cmd notification allow_listener " + COMPONENT);
             awaitConnected(true);
             record("system_listener_connected", NotificationCaptureService.isConnected());
@@ -86,6 +89,8 @@ public final class LoggerInstrumentation extends Instrumentation {
             post("reconnected", "after reconnect");
             record("capture_after_listener_reconnect", awaitEvent("reconnected") != null);
 
+            checkControlApi();
+
             File export = new File(app.getCacheDir(), "instrumentation-export.jsonl");
             exportTo(app, export);
             String exported = new String(Files.readAllBytes(export.toPath()), StandardCharsets.UTF_8);
@@ -94,26 +99,112 @@ public final class LoggerInstrumentation extends Instrumentation {
             record("export_has_valid_json_per_line", true);
 
             checkRotation();
-            result.putString("stream", "\nPASS: " + checks.length() + " checks\n" + checks.toString(2) + "\n");
-            result.putString("report", checks.toString());
             resultCode = -1;
         } catch (Throwable failure) {
             result.putString("stream", "\nFAIL: " + failure + "\n" + checks.toString() + "\n");
         } finally {
+            if (!hadAccess) {
+                try { shell("cmd notification disallow_listener " + COMPONENT); } catch (Exception ignored) {}
+            }
             // finish() may terminate the target process immediately; apply() is not sufficient here.
             boolean restored = app.getSharedPreferences("monitor", Context.MODE_PRIVATE).edit()
                     .putStringSet("packages", new HashSet<>(oldPackages))
                     .putBoolean("enabled", oldEnabled)
-                    .putBoolean("include_content", oldContent).commit();
+                    .putBoolean("include_content", oldContent)
+                    .putBoolean("service_enabled", oldService).commit();
             if (!restored) {
                 resultCode = 0;
                 result.putString("stream", "\nFAIL: could not restore monitor preferences\n");
             }
-            if (!hadAccess) {
-                try { shell("cmd notification disallow_listener " + COMPONENT); } catch (Exception ignored) {}
+            try {
+                MonitorController.setServiceEnabled(app, oldService);
+                runOnMainSync(() -> app.getPackageManager().setComponentEnabledSetting(MonitorController.component(app),
+                        oldComponent, android.content.pm.PackageManager.DONT_KILL_APP));
+                record("original_configuration_restored", settings.packages().equals(oldPackages)
+                        && settings.isEnabled() == oldEnabled && settings.includesContent() == oldContent
+                        && settings.isServiceEnabled() == oldService);
+            } catch (Exception error) {
+                resultCode = 0;
+                result.putString("stream", "\nFAIL: restore: " + error + "\n");
             }
         }
+        if (resultCode == -1) {
+            try { result.putString("stream", "\nPASS: " + checks.length() + " checks\n" + checks.toString(2) + "\n"); }
+            catch (Exception ignored) {}
+            result.putString("report", checks.toString());
+        }
         finish(resultCode, result);
+    }
+
+    private void checkControlApi() throws Exception {
+        JSONObject status = control("status", null);
+        record("control_status_has_actual_connection", status.getJSONObject("status").getBoolean("listener_connected"));
+        JSONObject apps = control("apps", "com.android.shell");
+        boolean found = false;
+        JSONArray candidates = apps.getJSONArray("apps");
+        for (int i = 0; i < candidates.length(); i++) found |= candidates.getJSONObject(i).optString("package").equals("com.android.shell");
+        record("control_can_find_app_by_package", found);
+        control("packages_add", "com.example.synthetic");
+        record("control_adds_package", new MonitorSettings(app).packages().contains("com.example.synthetic"));
+        control("packages_remove", "com.example.synthetic");
+        record("control_removes_package", !new MonitorSettings(app).packages().contains("com.example.synthetic"));
+        Set<String> before = new MonitorSettings(app).packages();
+        Bundle invalid = app.getContentResolver().call(Uri.parse("content://" + MonitorController.AUTHORITY), "packages_set", "bad;reboot", null);
+        JSONObject rejected = new JSONObject(invalid.getString("result"));
+        record("control_rejects_invalid_package_atomically", !rejected.getBoolean("ok") && new MonitorSettings(app).packages().equals(before));
+        Bundle unknown = app.getContentResolver().call(Uri.parse("content://" + MonitorController.AUTHORITY), "execute_sql", "DELETE", null);
+        record("control_rejects_unknown_commands", !new JSONObject(unknown.getString("result")).getBoolean("ok"));
+        control("recording_pause", null);
+        record("control_can_pause_recording", !new MonitorSettings(app).isEnabled());
+        control("recording_resume", null);
+        control("content_on", null);
+        record("control_can_enable_content", new MonitorSettings(app).includesContent());
+        control("content_off", null);
+        control("service_stop", null);
+        awaitConnected(false);
+        record("service_stop_disconnects_listener", !NotificationCaptureService.isConnected()
+                && !MonitorController.componentEnabled(app) && !new MonitorSettings(app).isServiceEnabled());
+        post("stopped", "must_not_be_stored");
+        Thread.sleep(1200);
+        idle(app);
+        record("stopped_service_does_not_capture", find("stopped") == null);
+        android.app.Activity activity = startActivitySync(new android.content.Intent(app, MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        Thread.sleep(1000);
+        record("opening_ui_does_not_restart_stopped_service", !NotificationCaptureService.isConnected()
+                && !MonitorController.componentEnabled(app));
+        control("service_start", null);
+        awaitConnected(true);
+        post("started_again", "after_explicit_start");
+        record("explicit_start_resumes_capture", awaitEvent("started_again") != null);
+        runOnMainSync(() -> findButton(activity.getWindow().getDecorView(), "停止监听服务").performClick());
+        awaitConnected(false);
+        record("ui_stop_button_disconnects_listener", !MonitorController.componentEnabled(app));
+        runOnMainSync(() -> findButton(activity.getWindow().getDecorView(), "开启监听服务").performClick());
+        awaitConnected(true);
+        record("ui_start_button_reconnects_listener", MonitorController.componentEnabled(app));
+        runOnMainSync(() -> findButton(activity.getWindow().getDecorView(), "停止监听并退出").performClick());
+        awaitConnected(false);
+        record("ui_stop_and_exit_closes_task", activity.isFinishing() && !MonitorController.componentEnabled(app));
+    }
+
+    private android.widget.Button findButton(android.view.View view, String text) {
+        if (view instanceof android.widget.Button && ((android.widget.Button) view).getText().toString().equals(text))
+            return (android.widget.Button) view;
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                android.widget.Button found = findButton(group.getChildAt(i), text);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private JSONObject control(String method, String argument) throws Exception {
+        Bundle bundle = app.getContentResolver().call(Uri.parse("content://" + MonitorController.AUTHORITY), method, argument, null);
+        JSONObject result = new JSONObject(bundle.getString("result"));
+        if (!result.optBoolean("ok")) throw new AssertionError(result.toString());
+        return result;
     }
 
     private void checkRotation() throws Exception {

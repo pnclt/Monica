@@ -14,6 +14,8 @@ Android NotificationListenerService
 
 实现位于 `apps/android/`。手机端通过系统回调接收事件，不轮询消息；目前不会自动打开其他 App，也不会调用大模型。
 
+控制入口位于 `tools/monica.py`，通过 ADB 调用手机端受保护的 `ControlProvider`，界面和接口共用 `MonitorController`。系统通知使用权由 ADB 系统命令或用户设置管理；App 的服务启停、记录开关、正文开关、包名名单相互独立。详见 [控制接口](control-api.md)。
+
 “通知更新”与“新消息”并不等同。第一版保留通知原始回调及更新标记，供后续制定合并和去重规则。
 
 ## 后续方向（未实现）

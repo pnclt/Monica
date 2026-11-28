@@ -31,7 +31,9 @@ public final class MainActivity extends Activity {
     private static final int BLUE = Color.rgb(49, 91, 232);
     private MonitorSettings settings;
     private TextView status, selected, preview;
-    private Button accessButton;
+    private Button accessButton, startButton, stopButton;
+    private Switch recordingSwitch, contentSwitch;
+    private boolean updatingControls;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable logChanged = this::scheduleRefresh;
     private final Runnable refreshLogs = this::loadLogs;
@@ -49,7 +51,8 @@ public final class MainActivity extends Activity {
         updateStatus();
         updateSelected();
         loadLogs();
-        if (hasAccess() && !NotificationCaptureService.isConnected()) {
+        if (settings.isServiceEnabled() && MonitorController.componentEnabled(this)
+                && hasAccess() && !NotificationCaptureService.isConnected()) {
             try { NotificationListenerService.requestRebind(new ComponentName(this, NotificationCaptureService.class)); }
             catch (Exception ignored) { /* The status card continues to show disconnected. */ }
         }
@@ -84,7 +87,22 @@ public final class MainActivity extends Activity {
         marginTop(stateCard, status, 12);
         accessButton = button("授权通知使用权", true, this::openAccess);
         marginTop(stateCard, accessButton, 14);
-        marginTop(stateCard, text("授权后由 Android 回调接收通知，返回桌面后也可记录。", 12, MUTED), 10);
+        LinearLayout serviceActions = new LinearLayout(this);
+        startButton = button("开启监听服务", true, () -> runControl(() -> {
+            MonitorController.setServiceEnabled(this, true);
+            if (!hasAccess()) openAccess();
+        }));
+        stopButton = button("停止监听服务", false, () -> runControl(() -> MonitorController.setServiceEnabled(this, false)));
+        serviceActions.addView(startButton, new LinearLayout.LayoutParams(0, dp(50), 1));
+        LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(0, dp(50), 1);
+        stopParams.setMarginStart(dp(10));
+        serviceActions.addView(stopButton, stopParams);
+        marginTop(stateCard, serviceActions, 12);
+        marginTop(stateCard, button("停止监听并退出", false, () -> runControl(() -> {
+            MonitorController.setServiceEnabled(this, false);
+            finishAndRemoveTask();
+        })), 10);
+        marginTop(stateCard, text("返回桌面会继续监听；停止服务会断开系统监听，重新打开界面也不会自动开启。", 12, MUTED), 10);
 
         LinearLayout appsCard = card(page, 14);
         appsCard.addView(section("02  监控哪些 App"));
@@ -96,29 +114,28 @@ public final class MainActivity extends Activity {
         LinearLayout optionsCard = card(page, 14);
         optionsCard.addView(section("03  记录设置"));
         Switch enabled = new Switch(this);
+        recordingSwitch = enabled;
         enabled.setText("记录通知事件");
         enabled.setTextSize(15);
         enabled.setTextColor(INK);
         enabled.setPadding(0, dp(12), 0, dp(12));
         enabled.setChecked(settings.isEnabled());
         enabled.setOnCheckedChangeListener((view, value) -> {
-            settings.setEnabled(value);
-            EventLog.lifecycle(this, value ? "monitor_resumed" : "monitor_paused");
-            updateStatus();
+            if (!updatingControls) runControl(() -> MonitorController.setRecording(this, value));
         });
         marginTop(optionsCard, enabled, 8);
         Switch content = new Switch(this);
+        contentSwitch = content;
         content.setText("同时记录标题和正文");
         content.setTextSize(15);
         content.setTextColor(INK);
         content.setPadding(0, dp(8), 0, dp(12));
         content.setChecked(settings.includesContent());
         content.setOnCheckedChangeListener((view, value) -> {
-            settings.setIncludesContent(value);
-            EventLog.lifecycle(this, value ? "content_capture_enabled" : "content_capture_disabled");
+            if (!updatingControls) runControl(() -> MonitorController.setContent(this, value));
         });
         optionsCard.addView(content);
-        optionsCard.addView(text("正文默认关闭；开启后可能包含聊天内容。所有日志仅存本机，导出时由你选择保存位置。", 12, MUTED));
+        optionsCard.addView(text("关闭记录开关只暂停写入通知，停止监听请用上方服务按钮。正文默认关闭；开启后可能包含聊天内容，日志仅存本机。", 12, MUTED));
 
         LinearLayout logsCard = card(page, 14);
         logsCard.addView(section("04  本地事件日志"));
@@ -144,21 +161,20 @@ public final class MainActivity extends Activity {
                     else { toast("已清空日志"); loadLogs(); }
                 })).show()), 6);
         marginTop(logsCard, text("展示最近 30 条，最新在前。文件按时间顺序导出为 JSONL；最多保留约 8 MB，超出后覆盖最早日志。", 12, MUTED), 8);
-        marginTop(page, text("v0.1.0 · Android 8.0+\n记录通知发布与更新，不代表消息条数。未发出通知的消息无法检测。", 12, MUTED), 18);
+        marginTop(page, text("v0.2.0 · Android 8.0+\n支持 ADB CLI 控制。记录通知发布与更新，不代表消息条数。", 12, MUTED), 18);
     }
 
     private boolean hasAccess() {
-        String enabled = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
-        if (enabled == null) return false;
-        ComponentName ours = new ComponentName(this, NotificationCaptureService.class);
-        for (String entry : enabled.split(":")) if (ours.equals(ComponentName.unflattenFromString(entry))) return true;
-        return false;
+        return MonitorController.hasAccess(this);
     }
 
     private void updateStatus() {
         if (EventLog.lastError() != null) {
             status.setText("日志写入失败\n" + EventLog.lastError());
             status.setTextColor(Color.rgb(185, 65, 50));
+        } else if (!settings.isServiceEnabled() || !MonitorController.componentEnabled(this)) {
+            status.setText(NotificationCaptureService.isConnected() ? "● 正在停止监听…" : "● 监听服务已停止\n点击“开启监听服务”后才会重新监听。");
+            status.setTextColor(MUTED);
         } else if (!hasAccess()) {
             status.setText("● 等待授权\n请先开启 Monica 的通知使用权。");
             status.setTextColor(MUTED);
@@ -176,6 +192,14 @@ public final class MainActivity extends Activity {
             status.setTextColor(Color.rgb(22, 125, 85));
         }
         accessButton.setText(hasAccess() ? "管理通知使用权" : "授权通知使用权");
+        startButton.setEnabled(!settings.isServiceEnabled() || !NotificationCaptureService.isConnected());
+        stopButton.setEnabled(settings.isServiceEnabled() || NotificationCaptureService.isConnected());
+        startButton.setAlpha(startButton.isEnabled() ? 1f : 0.45f);
+        stopButton.setAlpha(stopButton.isEnabled() ? 1f : 0.45f);
+        updatingControls = true;
+        recordingSwitch.setChecked(settings.isEnabled());
+        contentSwitch.setChecked(settings.includesContent());
+        updatingControls = false;
     }
 
     private void updateSelected() {
@@ -289,14 +313,12 @@ public final class MainActivity extends Activity {
     }
 
     private void savePackages(Set<String> packages) {
-        settings.setPackages(packages);
-        EventLog.lifecycle(this, "monitored_apps_changed");
-        updateSelected();
-        updateStatus();
+        runControl(() -> MonitorController.changePackages(this, "packages_set", android.text.TextUtils.join(",", packages)));
     }
 
     private void scheduleRefresh() {
         updateStatus();
+        updateSelected();
         handler.removeCallbacks(refreshLogs);
         handler.postDelayed(refreshLogs, 350); // Coalesce UI updates only; never polls notifications.
     }
@@ -363,6 +385,14 @@ public final class MainActivity extends Activity {
     }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
+
+    private interface ControlAction { void run() throws Exception; }
+    private void runControl(ControlAction action) {
+        try { action.run(); }
+        catch (Exception e) { toast("操作失败：" + e.getMessage()); }
+        updateStatus();
+        updateSelected();
+    }
 
     private static final class AppItem {
         final String pkg, label;

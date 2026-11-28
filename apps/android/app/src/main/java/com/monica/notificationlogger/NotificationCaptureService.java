@@ -13,14 +13,23 @@ import java.util.LinkedHashMap;
 /** System-bound callback service. No polling, wake lock or foreground-service loop. */
 public final class NotificationCaptureService extends NotificationListenerService {
     private static volatile boolean connected;
+    private static volatile NotificationCaptureService instance;
     private final LinkedHashMap<String, Boolean> seen = new LinkedHashMap<>();
 
     static boolean isConnected() { return connected; }
+
+    @Override public void onCreate() { super.onCreate(); instance = this; }
+
+    static void unbindIfConnected() {
+        NotificationCaptureService service = instance;
+        if (service != null && connected) service.requestUnbind();
+    }
 
     @Override public void onListenerConnected() {
         super.onListenerConnected();
         connected = true;
         seen.clear();
+        if (!new MonitorSettings(this).isServiceEnabled()) { requestUnbind(); return; }
         EventLog.lifecycle(this, "listener_connected");
         // Do not replay existing notifications as newly received messages.
     }
@@ -28,13 +37,17 @@ public final class NotificationCaptureService extends NotificationListenerServic
     @Override public void onListenerDisconnected() {
         connected = false;
         EventLog.lifecycle(this, "listener_disconnected");
-        try { requestRebind(new ComponentName(this, NotificationCaptureService.class)); }
+        try {
+            if (new MonitorSettings(this).isServiceEnabled() && MonitorController.componentEnabled(this)
+                    && MonitorController.hasAccess(this)) requestRebind(new ComponentName(this, NotificationCaptureService.class));
+        }
         catch (Exception e) { Log.w(EventLog.TAG, "Rebind unavailable", e); }
         super.onListenerDisconnected();
     }
 
     @Override public void onDestroy() {
         connected = false;
+        if (instance == this) instance = null;
         EventLog.notifyChanged();
         super.onDestroy();
     }

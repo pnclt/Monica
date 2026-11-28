@@ -9,6 +9,8 @@ Monica/
 ├── apps/
 │   └── android/           # Android App：系统通知监听、本地日志和导出
 ├── services/             # 服务端组件预留，目前没有服务实现
+├── tools/
+│   └── monica.py          # 模型可调用的 ADB CLI，输出 JSON
 └── docs/
     └── architecture.md   # 当前边界及后续架构方向
 ```
@@ -20,9 +22,11 @@ Monica/
 - 选择要监控的 Android App，通过系统通知回调接收事件。
 - 记录本地 JSONL 日志，可选择是否包含通知标题和正文。
 - 暂停记录、查看最近事件、日志轮转和导出。
+- 明确开启 / 停止监听服务、停止并退出，停止后重开界面不会自动启动。
+- 通过 ADB CLI 授予通知使用权、查找 App、修改名单和控制监听。
 - 包含 PowerShell 离线构建脚本、ADB 取日志脚本和实机验证入口。
 
-开始使用、编译及测试请看 [Android App 说明](apps/android/README.md)。设计方向见 [架构说明](docs/architecture.md)。
+开始使用、编译及测试请看 [Android App 说明](apps/android/README.md)。模型控制见 [ADB CLI 与控制接口](docs/control-api.md)，设计方向见 [架构说明](docs/architecture.md)。
 
 当前没有服务端、网络上报或大模型控制功能，接口和服务端技术栈暂未确定。
 

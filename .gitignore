@@ -9,6 +9,8 @@
 *.aab
 *.keystore
 *.jks
+__pycache__/
+*.pyc
 
 # Local configuration.
 .env
