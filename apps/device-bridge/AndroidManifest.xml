@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.monica.devicebridge">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+    </queries>
+    <application android:label="Monica Device Bridge" android:debuggable="true" android:allowBackup="false" />
+    <instrumentation android:name="com.monica.devicebridge.DeviceBridgeInstrumentation"
+        android:targetPackage="com.monica.devicebridge" android:label="Monica device state and control bridge" />
+</manifest>

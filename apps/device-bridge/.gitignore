@@ -1,0 +1,8 @@
+/build/
+/output/
+/.gradle/
+/.idea/
+/local.properties
+*.iml
+__pycache__/
+*.pyc
