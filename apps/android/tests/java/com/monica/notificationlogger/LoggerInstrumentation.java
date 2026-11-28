@@ -1,0 +1,217 @@
+package com.monica.notificationlogger;
+
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.provider.Settings;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/** Uses real system notifications from com.android.shell; never selects messaging Apps. */
+public final class LoggerInstrumentation extends Instrumentation {
+    private static final String COMPONENT = "com.monica.notificationlogger/.NotificationCaptureService";
+    private Context app;
+    private final JSONArray checks = new JSONArray();
+    private final String token = "monica_test_" + System.currentTimeMillis();
+
+    @Override public void onCreate(Bundle arguments) { super.onCreate(arguments); start(); }
+
+    @Override public void onStart() {
+        app = getTargetContext();
+        MonitorSettings settings = new MonitorSettings(app);
+        Set<String> oldPackages = settings.packages();
+        boolean oldEnabled = settings.isEnabled(), oldContent = settings.includesContent();
+        String oldAccess = Settings.Secure.getString(app.getContentResolver(), "enabled_notification_listeners");
+        boolean hadAccess = oldAccess != null && oldAccess.contains("com.monica.notificationlogger/");
+        Bundle result = new Bundle();
+        int resultCode = 0;
+        try {
+            settings.setPackages(Collections.singleton("com.android.shell"));
+            settings.setEnabled(true);
+            settings.setIncludesContent(true);
+            shell("cmd notification allow_listener " + COMPONENT);
+            awaitConnected(true);
+            record("system_listener_connected", NotificationCaptureService.isConnected());
+
+            post("allowed", "第一条测试消息");
+            JSONObject first = awaitEvent("allowed");
+            record("real_system_callback", first.optString("package").equals("com.android.shell"));
+            record("utf8_content_capture", first.optString("title").equals("Monica中文测试")
+                    && first.optString("text").equals("第一条测试消息"));
+
+            post("allowed", "更新后的消息");
+            JSONObject update = awaitText("allowed", "更新后的消息");
+            record("notification_update_detected", update.optBoolean("is_update_in_session"));
+
+            settings.setEnabled(false);
+            post("paused", "must not be stored");
+            Thread.sleep(1200);
+            idle(app);
+            record("pause_blocks_capture", find("paused") == null);
+
+            settings.setEnabled(true);
+            settings.setPackages(Collections.singleton("com.example.unselected"));
+            post("filtered", "must not be stored");
+            Thread.sleep(1200);
+            idle(app);
+            record("unselected_app_is_filtered", find("filtered") == null);
+
+            settings.setPackages(Collections.emptySet());
+            post("empty", "must not be stored");
+            Thread.sleep(1200);
+            idle(app);
+            record("empty_selection_captures_nothing", find("empty") == null);
+
+            settings.setPackages(Collections.singleton("com.android.shell"));
+            settings.setIncludesContent(false);
+            post("metadata", "private test content");
+            JSONObject metadata = awaitEvent("metadata");
+            record("content_disabled_omits_text", !metadata.optBoolean("content_included")
+                    && !metadata.has("title") && !metadata.has("text") && !metadata.has("messages"));
+
+            shell("cmd notification disallow_listener " + COMPONENT);
+            awaitConnected(false);
+            shell("cmd notification allow_listener " + COMPONENT);
+            awaitConnected(true);
+            post("reconnected", "after reconnect");
+            record("capture_after_listener_reconnect", awaitEvent("reconnected") != null);
+
+            File export = new File(app.getCacheDir(), "instrumentation-export.jsonl");
+            exportTo(app, export);
+            String exported = new String(Files.readAllBytes(export.toPath()), StandardCharsets.UTF_8);
+            record("export_preserves_jsonl_and_unicode", exported.contains("第一条测试消息") && exported.endsWith("\n"));
+            for (String line : exported.split("\n")) new JSONObject(line);
+            record("export_has_valid_json_per_line", true);
+
+            checkRotation();
+            result.putString("stream", "\nPASS: " + checks.length() + " checks\n" + checks.toString(2) + "\n");
+            result.putString("report", checks.toString());
+            resultCode = -1;
+        } catch (Throwable failure) {
+            result.putString("stream", "\nFAIL: " + failure + "\n" + checks.toString() + "\n");
+        } finally {
+            // finish() may terminate the target process immediately; apply() is not sufficient here.
+            boolean restored = app.getSharedPreferences("monitor", Context.MODE_PRIVATE).edit()
+                    .putStringSet("packages", new HashSet<>(oldPackages))
+                    .putBoolean("enabled", oldEnabled)
+                    .putBoolean("include_content", oldContent).commit();
+            if (!restored) {
+                resultCode = 0;
+                result.putString("stream", "\nFAIL: could not restore monitor preferences\n");
+            }
+            if (!hadAccess) {
+                try { shell("cmd notification disallow_listener " + COMPONENT); } catch (Exception ignored) {}
+            }
+        }
+        finish(resultCode, result);
+    }
+
+    private void checkRotation() throws Exception {
+        final File isolated = new File(app.getCacheDir(), "rotation-" + token);
+        if (!isolated.mkdirs()) throw new IOException("Cannot create isolated rotation directory");
+        Context context = new ContextWrapper(app) {
+            @Override public File getFilesDir() { return isolated; }
+            @Override public Context getApplicationContext() { return this; }
+        };
+        char[] chars = new char[1100000];
+        Arrays.fill(chars, 'x');
+        String payload = new String(chars);
+        for (int i = 0; i < 5; i++) {
+            JSONObject item = EventLog.event("rotation_test");
+            item.put("sequence", i);
+            item.put("payload", payload);
+            EventLog.append(context, item);
+        }
+        idle(context);
+        File[] files = new File(isolated, "notification-logs").listFiles();
+        record("bounded_rotation_keeps_four_files", files != null && files.length == 4);
+        File exported = new File(app.getCacheDir(), "rotation-export.jsonl");
+        exportTo(context, exported);
+        String[] lines = new String(Files.readAllBytes(exported.toPath()), StandardCharsets.UTF_8).trim().split("\n");
+        boolean ordered = lines.length == 4;
+        for (int i = 0; i < lines.length; i++) ordered &= new JSONObject(lines[i]).getInt("sequence") == i + 1;
+        record("rotation_export_is_chronological", ordered);
+        CountDownLatch cleared = new CountDownLatch(1);
+        EventLog.clear(context, (value, failure) -> cleared.countDown());
+        if (!cleared.await(10, TimeUnit.SECONDS)) throw new IOException("Clear timeout");
+        record("clear_removes_all_archives", new File(isolated, "notification-logs").listFiles().length == 0);
+        new File(isolated, "notification-logs").delete();
+        isolated.delete();
+        exported.delete();
+    }
+
+    private void exportTo(Context context, File file) throws Exception {
+        CountDownLatch latch = new CountDownLatch(1);
+        final Exception[] errors = new Exception[1];
+        EventLog.export(context, Uri.fromFile(file), (count, failure) -> { errors[0] = failure; latch.countDown(); });
+        if (!latch.await(15, TimeUnit.SECONDS)) throw new IOException("Export timeout");
+        if (errors[0] != null) throw errors[0];
+    }
+
+    private void awaitConnected(boolean value) throws Exception {
+        long deadline = System.currentTimeMillis() + 12000;
+        while (NotificationCaptureService.isConnected() != value && System.currentTimeMillis() < deadline) Thread.sleep(100);
+        if (NotificationCaptureService.isConnected() != value) throw new AssertionError("Listener connection timeout: " + value);
+    }
+
+    private void post(String name, String body) throws Exception {
+        // UiAutomation tokenizes arguments itself; quote characters are literal, not shell syntax.
+        shell("cmd notification post -t Monica中文测试 " + token + "_" + name + " " + body.replace(' ', '_'));
+    }
+
+    private JSONObject awaitEvent(String name) throws Exception { return awaitText(name, null); }
+    private JSONObject awaitText(String name, String text) throws Exception {
+        long deadline = System.currentTimeMillis() + 10000;
+        while (System.currentTimeMillis() < deadline) {
+            idle(app);
+            JSONObject event = find(name);
+            if (event != null && (text == null || event.optString("text").equals(text))) return event;
+            Thread.sleep(100);
+        }
+        throw new AssertionError("No callback for " + name);
+    }
+
+    private JSONObject find(String name) throws Exception {
+        File file = new File(app.getFilesDir(), "notification-logs/events.jsonl");
+        if (!file.exists()) return null;
+        JSONObject last = null;
+        for (String line : Files.readAllLines(file.toPath(), StandardCharsets.UTF_8)) {
+            JSONObject item = new JSONObject(line);
+            if (item.optString("tag").equals(token + "_" + name)) last = item;
+        }
+        return last;
+    }
+
+    private void idle(Context context) throws Exception {
+        CountDownLatch latch = new CountDownLatch(1);
+        EventLog.preview(context, (value, failure) -> latch.countDown());
+        if (!latch.await(15, TimeUnit.SECONDS)) throw new IOException("I/O timeout");
+    }
+
+    private void record(String name, boolean passed) throws Exception {
+        JSONObject check = new JSONObject();
+        check.put("check", name); check.put("passed", passed); checks.put(check);
+        if (!passed) throw new AssertionError(name);
+    }
+
+    private String shell(String command) throws Exception {
+        try (ParcelFileDescriptor descriptor = getUiAutomation().executeShellCommand(command);
+             InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(descriptor);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int n;
+            while ((n = input.read(buffer)) != -1) output.write(buffer, 0, n);
+            return output.toString("UTF-8");
+        }
+    }
+}

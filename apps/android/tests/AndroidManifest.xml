@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.monica.notificationlogger.tests">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <application android:label="Monica Logger Tests" />
+    <instrumentation android:name="com.monica.notificationlogger.LoggerInstrumentation"
+        android:targetPackage="com.monica.notificationlogger" android:label="Logger end-to-end checks" />
+</manifest>

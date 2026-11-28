@@ -1,0 +1,18 @@
+# Local artifacts may include private notification content.
+/artifacts/
+**/build/
+**/.gradle/
+**/.idea/
+**/local.properties
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Local configuration.
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

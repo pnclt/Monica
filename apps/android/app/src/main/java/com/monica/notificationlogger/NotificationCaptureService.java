@@ -1,0 +1,122 @@
+package com.monica.notificationlogger;
+
+import android.app.Notification;
+import android.content.ComponentName;
+import android.os.Bundle;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
+import android.util.Log;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.util.LinkedHashMap;
+
+/** System-bound callback service. No polling, wake lock or foreground-service loop. */
+public final class NotificationCaptureService extends NotificationListenerService {
+    private static volatile boolean connected;
+    private final LinkedHashMap<String, Boolean> seen = new LinkedHashMap<>();
+
+    static boolean isConnected() { return connected; }
+
+    @Override public void onListenerConnected() {
+        super.onListenerConnected();
+        connected = true;
+        seen.clear();
+        EventLog.lifecycle(this, "listener_connected");
+        // Do not replay existing notifications as newly received messages.
+    }
+
+    @Override public void onListenerDisconnected() {
+        connected = false;
+        EventLog.lifecycle(this, "listener_disconnected");
+        try { requestRebind(new ComponentName(this, NotificationCaptureService.class)); }
+        catch (Exception e) { Log.w(EventLog.TAG, "Rebind unavailable", e); }
+        super.onListenerDisconnected();
+    }
+
+    @Override public void onDestroy() {
+        connected = false;
+        EventLog.notifyChanged();
+        super.onDestroy();
+    }
+
+    @Override public void onNotificationPosted(StatusBarNotification sbn) {
+        if (sbn == null) return;
+        MonitorSettings settings = new MonitorSettings(this);
+        if (!settings.accepts(sbn.getPackageName())) return;
+        try {
+            Notification notification = sbn.getNotification();
+            JSONObject event = EventLog.event("notification_posted");
+            event.put("package", sbn.getPackageName());
+            event.put("notification_key", sbn.getKey());
+            event.put("notification_id", sbn.getId());
+            event.put("tag", sbn.getTag() == null ? JSONObject.NULL : sbn.getTag());
+            event.put("posted_at_ms", sbn.getPostTime());
+            event.put("notification_when_ms", notification.when);
+            event.put("user_handle", sbn.getUser().toString());
+            event.put("channel_id", notification.getChannelId());
+            event.put("category", notification.category == null ? JSONObject.NULL : notification.category);
+            event.put("is_ongoing", sbn.isOngoing());
+            event.put("is_group_summary", (notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0);
+            event.put("is_update_in_session", seen.containsKey(sbn.getKey()));
+            event.put("content_included", settings.includesContent());
+            if (settings.includesContent()) {
+                try { addContent(event, notification); }
+                catch (Exception e) {
+                    event.put("content_parse_error", true);
+                    Log.w(EventLog.TAG, "Cannot read notification extras; preserving metadata", e);
+                }
+            }
+            seen.put(sbn.getKey(), true);
+            if (seen.size() > 2048) seen.remove(seen.keySet().iterator().next());
+            EventLog.append(this, event);
+        } catch (Exception e) {
+            Log.e(EventLog.TAG, "Cannot capture notification", e);
+            EventLog.lifecycle(this, "notification_parse_error");
+        }
+    }
+
+    @Override public void onNotificationRemoved(StatusBarNotification sbn) {
+        if (sbn != null) seen.remove(sbn.getKey());
+    }
+
+    private static void addContent(JSONObject event, Notification notification) throws Exception {
+        Bundle extras = notification.extras;
+        if (extras == null) return;
+        putText(event, "title", extras.getCharSequence(Notification.EXTRA_TITLE));
+        putText(event, "text", extras.getCharSequence(Notification.EXTRA_TEXT));
+        putText(event, "big_text", extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
+        putText(event, "sub_text", extras.getCharSequence(Notification.EXTRA_SUB_TEXT));
+        CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+        if (lines != null) {
+            JSONArray array = new JSONArray();
+            for (int i = 0; i < Math.min(lines.length, 20); i++) array.put(limit(lines[i]));
+            event.put("text_lines", array);
+        }
+        // This parser became public in API 30; older devices still capture title/text/lines.
+        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        java.util.List<Notification.MessagingStyle.Message> messages = Notification.MessagingStyle.Message
+                .getMessagesFromBundleArray(extras.getParcelableArray(Notification.EXTRA_MESSAGES));
+        if (messages != null && !messages.isEmpty()) {
+            JSONArray array = new JSONArray();
+            for (int i = Math.max(0, messages.size() - 20); i < messages.size(); i++) {
+                Notification.MessagingStyle.Message message = messages.get(i);
+                JSONObject item = new JSONObject();
+                item.put("text", limit(message.getText()));
+                item.put("timestamp_ms", message.getTimestamp());
+                item.put("sender", limit(message.getSender()));
+                array.put(item);
+            }
+            event.put("messages", array);
+        }
+    }
+
+    private static void putText(JSONObject event, String key, CharSequence value) throws Exception {
+        if (value != null) event.put(key, limit(value));
+    }
+
+    private static String limit(CharSequence value) {
+        if (value == null) return "";
+        String text = value.toString();
+        return text.length() > 4096 ? text.substring(0, 4096) + "…[truncated]" : text;
+    }
+}
