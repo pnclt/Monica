@@ -1,15 +1,21 @@
 """Synthetic validation/rollback checks only; never connect to Docker or ECS."""
 import importlib.util
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tarfile
 import unittest
 
 HERE=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('configure',HERE/'deploy-configure.py')
 configure=importlib.util.module_from_spec(spec);spec.loader.exec_module(configure)
+image_spec=importlib.util.spec_from_file_location('image_evidence',HERE/'deploy-image-evidence.py')
+image_evidence=importlib.util.module_from_spec(image_spec);image_spec.loader.exec_module(image_evidence)
 BASH=shutil.which('bash') or (str(Path('C:/Program Files/Git/bin/bash.exe')) if os.name=='nt' else None)
 
 
@@ -24,7 +30,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn('docker save python:3.12-slim-bookworm postgres:17-bookworm',runner)
         self.assertIn('docker load >/dev/null',runner)
         self.assertIn('runner_resolved_image_evidence=',remote)
-        self.assertIn("actual['Id']!=row['image_id']",remote)
+        self.assertIn('deploy-image-evidence.py" verify',remote)
 
     def test_addresses_and_no_configuration_injection(self):
         valid={'operation':'deploy','commit':'a'*40,'run_id':'123-1','public_host':'192.0.2.10'}
@@ -117,6 +123,49 @@ class EncryptionTests(unittest.TestCase):
                 self.assertEqual(result.returncode,0,'Synthetic CMS operation failed')
             self.assertEqual(plain.read_bytes(),decrypted.read_bytes())
             self.assertNotIn(b'SYNTHETIC_TEST_CREDENTIAL_NOT_REAL',encrypted.read_bytes())
+
+
+class ImageEvidenceTests(unittest.TestCase):
+    def fixture(self,folder,containerd=False,attestation=False):
+        tags=['python:3.12-slim-bookworm','postgres:17-bookworm','monica-relay:'+'a'*40]
+        config={'architecture':'amd64','os':'linux','rootfs':{'type':'layers','diff_ids':['sha256:'+'b'*64]},'config':{}}
+        raw=json.dumps(config,separators=(',',':')).encode()
+        digest=hashlib.sha256(raw).hexdigest()
+        config_name=('blobs/sha256/'+digest) if containerd else (digest+'.json')
+        archive_tags=['docker.io/library/'+tag for tag in tags] if containerd else tags
+        manifest=[{'Config':config_name,'RepoTags':archive_tags,'Layers':['layer.tar']}]
+        files={config_name:raw}
+        if attestation:
+            unknown=b'{"architecture":"unknown","os":"unknown","rootfs":{"type":"layers","diff_ids":[]}}'
+            files['unknown.json']=unknown
+            manifest.append({'Config':'unknown.json','RepoTags':tags,'Layers':[]})
+        files['manifest.json']=json.dumps(manifest).encode()
+        archive=Path(folder)/'images.tar.gz'
+        with tarfile.open(archive,'w:gz') as stream:
+            for name,data in files.items():
+                member=tarfile.TarInfo(name);member.size=len(data);stream.addfile(member,io.BytesIO(data))
+        runner_id='sha256:'+('c'*64 if containerd else digest)
+        records=[{'tag':tag,'image_id':runner_id,'repo_digests':['example@sha256:'+'d'*64]} for tag in tags]
+        actual={'Id':'sha256:'+digest,'Architecture':'amd64','Os':'linux','RootFS':{'Type':'layers','Layers':config['rootfs']['diff_ids']}}
+        return archive,records,actual
+
+    def test_classic_store_config_id_roundtrip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            archive,records,actual=self.fixture(folder)
+            evidence=image_evidence.from_archive(archive,records)
+            self.assertTrue(all(image_evidence.matches(row,actual) for row in evidence))
+            self.assertEqual(evidence[0]['image_id'],evidence[0]['config_digest'])
+
+    def test_containerd_index_id_differs_but_native_config_matches_not_attestation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            archive,records,actual=self.fixture(folder,containerd=True,attestation=True)
+            evidence=image_evidence.from_archive(archive,records)
+            self.assertTrue(all(image_evidence.matches(row,actual) for row in evidence))
+            self.assertNotEqual(evidence[0]['image_id'],evidence[0]['config_digest'])
+            self.assertEqual(evidence[0]['repo_digests'],records[0]['repo_digests'])
+            self.assertFalse(image_evidence.matches(evidence[0],dict(actual,Id='sha256:'+'e'*64)))
+            self.assertFalse(image_evidence.matches(evidence[0],dict(actual,Architecture='arm64')))
+            self.assertFalse(image_evidence.matches(evidence[0],dict(actual,RootFS={'Type':'layers','Layers':[]})))
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

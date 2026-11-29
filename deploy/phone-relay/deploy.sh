@@ -62,6 +62,7 @@ for tag in ('python:3.12-slim-bookworm','postgres:17-bookworm','monica-relay:'+s
 with open(sys.argv[1],'w') as stream:json.dump(evidence,stream,indent=2)
 PY
     docker save python:3.12-slim-bookworm postgres:17-bookworm "monica-relay:$GITHUB_SHA" | gzip -1 > "$private/images.tar.gz"
+    python3 deploy/phone-relay/deploy-image-evidence.py archive "$private/images.tar.gz" "$private/runner-images.json"
     extra_payload=(runner-images.json)
 fi
 tar -czf "$private/payload.tar.gz" \

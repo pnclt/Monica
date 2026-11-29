@@ -11,7 +11,7 @@ graceful reload, plus an additional isolated network connection.
 Python/PostgreSQL pulls and the curated-source Relay image build run on the
 Actions runner. A compressed `docker save` archive streams over native SSH to
 `docker load` on ECS; no SSH key is part of either archive. ECS verifies all three
-image IDs against runner evidence and never pulls/builds from a registry; every
+portable image config digests against runner evidence and never pulls/builds from a registry; every
 server-side `docker run` uses `--pull=never`. The temporary image bundle/context
 are removed by the runners EXIT trap and are not uploaded as artifacts.
 `bootstrap` operations skip pull/build/save/load and reuse deployed images.
@@ -67,6 +67,13 @@ Image tags select the current Python 3.12/PostgreSQL 17 patch series; actual ima
 digests are recorded, while Python dependencies are exactly locked in source.
 Runner-resolved RepoDigests are retained in image metadata even where `docker
 load` leaves the servers RepoDigests list empty.
+The portable identity is SHA256 of the exact config-member bytes referenced by
+`docker save` manifest.json. Verification also compares OS=linux, architecture=
+amd64 and ordered rootfs diff_ids. Containerd manifest/index IDs and classic
+Docker config IDs may differ; the original runner ID remains recorded, but is
+not mistaken for the loaded classic-store identity. Other platform/attestation
+configs never substitute for a tagged linux/amd64 image. No registry lookup or
+generic disabling of identity verification is involved.
 
 ## Files, rollback and enrollment
 

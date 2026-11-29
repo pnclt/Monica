@@ -116,19 +116,7 @@ if [[ $operation == deploy ]]; then
     cp -a "$source_dir/deploy/phone-relay" "$release/deploy/"
     cp -a "$source_dir/contracts/phone-executor" "$release/contracts/"
     printf '%s\n' 'Verifying images transferred from the Actions runner; no server-side registry access'
-    python3 - "$source_dir/runner-images.json" "$commit" <<'PY'
-import json,subprocess,sys
-try:
-    images=json.load(open(sys.argv[1]))
-    expected=set(('python:3.12-slim-bookworm','postgres:17-bookworm','monica-relay:'+sys.argv[2]))
-    if len(images)!=3 or set(row['tag'] for row in images)!=expected:raise ValueError()
-    for row in images:
-        actual=json.loads(subprocess.check_output(['docker','image','inspect',row['tag']],stderr=subprocess.DEVNULL))[0]
-        if actual['Id']!=row['image_id']:raise ValueError()
-except Exception:
-    sys.exit('Transferred Docker image identity validation failed')
-print('All three transferred image IDs match runner evidence')
-PY
+    python3 "$source_dir/deploy/phone-relay/deploy-image-evidence.py" verify "$source_dir/runner-images.json" "$commit"
     cp "$source_dir/runner-images.json" "$root/private/runner-images.json"
     for network in monica-relay-db monica-relay-edge; do
         if ! docker network inspect "$network" >/dev/null 2>&1; then
