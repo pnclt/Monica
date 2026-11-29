@@ -290,14 +290,14 @@ fi
 bootstrap_created=false
 if [[ $operation == bootstrap || ! -f $root/private/bootstrap-created ]]; then
     out="bootstrap-$run_id.json"
-    # Docker copy writes only into the owner-readable private directory. Plaintext
-    # never traverses stdout or an Actions artifact. Use /tmp because rootfs is RO.
+    # Read the container tmpfs through a host-local private stdout redirection;
+    # plaintext never reaches terminal/CI/SSH output or an Actions artifact.
     cli bootstrap --account owner --device pixel6 --packages com.tencent.mm,com.monica.agent --out "/tmp/$out"
-    docker cp "monica-relay:/tmp/$out" "$root/private/$out" >/dev/null
+    docker exec monica-relay cat "/tmp/$out" > "$root/private/$out"
     chmod 600 "$root/private/$out"
-    docker exec monica-relay rm -f "/tmp/$out"
     openssl cms -encrypt -binary -aes256 -outform DER -in "$root/private/$out" \
         -out "$delivery/bootstrap.enc" "$recipient" 2>/dev/null || fail 'Bootstrap encryption failed'
+    docker exec monica-relay rm -f "/tmp/$out"
     bootstrap_created=true
 fi
 cp "$root/private/edge-ca.pem" "$delivery/edge-ca.pem"

@@ -135,6 +135,12 @@ Actions returns only `edge-ca.pem`, public deployment/image metadata,
 AES256/DER encrypted to the configured recipient. No bootstrap plaintext or
 private keys enter the artifact/log. Retention is one day. Owner decryption:
 
+Container `/tmp` is tmpfs. Enrollment retrieval uses `docker exec ... cat` with
+its stdout redirected **on the ECS host** straight into the root-only private
+directory (file mode 600), then CMS encryption and container-plaintext removal.
+That private host-local pipe is never terminal, CI or SSH output; `docker cp`
+is not used to retrieve the tmpfs file.
+
 ```text
 openssl cms -decrypt -binary -inform DER -in bootstrap.enc -inkey OWNER_PRIVATE_KEY -out PRIVATE_BOOTSTRAP_JSON
 ```

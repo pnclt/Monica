@@ -172,6 +172,47 @@ docker() { printf '%s\\n' "$*" >> "$case_dir/docker.log"; }
 
 class EncryptionTests(unittest.TestCase):
     @unittest.skipUnless(BASH,'Bash required')
+    def test_tmpfs_bootstrap_retrieval_stays_private_and_cms_roundtrips(self):
+        openssl=shutil.which('openssl')
+        if not openssl and os.name=='nt':
+            candidate=Path('C:/Program Files/Git/mingw64/bin/openssl.exe')
+            if candidate.is_file():openssl=str(candidate)
+        if not openssl:self.skipTest('OpenSSL required')
+        source=(HERE/'deploy-remote.sh').read_text()
+        block='    out="bootstrap-$run_id.json"'+source.split('    out="bootstrap-$run_id.json"',1)[1].split('\n    bootstrap_created=true',1)[0]
+        script=r'''set -euo pipefail
+umask 077
+root=$1; recipient=$2; run_id=98765-1
+if command -v cygpath >/dev/null; then root=$(cygpath -u "$root");recipient=$(cygpath -u "$recipient");fi
+delivery="$root/delivery";mkdir -p "$root/private" "$delivery";chmod 700 "$root/private"
+cli() { printf '%s\n' 'Synthetic enrollment created; no credential output'; }
+docker() {
+    [[ $1 == exec && $2 == monica-relay ]] || return 88
+    case $3 in
+        cat) printf '%s' "$SYNTHETIC_BOOTSTRAP" ;;
+        rm) printf '%s' removed > "$root/container-plaintext-removed" ;;
+        *) return 89 ;;
+    esac
+}
+fail() { printf '%s\n' "$1" >&2;exit 1; }
+'''+block
+        with tempfile.TemporaryDirectory(prefix='monica-tmpfs-test-') as folder:
+            case=Path(folder);key=case/'recipient-key.pem';cert=case/'recipient.pem'
+            result=subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=synthetic-test','-keyout',str(key),'-out',str(cert)],capture_output=True)
+            self.assertEqual(result.returncode,0,'Synthetic recipient creation failed')
+            plain='{"agent_key":"SYNTHETIC_TMPFS_SECRET_NOT_FOR_LOGS"}'
+            env=dict(os.environ,SYNTHETIC_BOOTSTRAP=plain)
+            result=subprocess.run([BASH,'-c',script,'tmpfs-test',folder,str(cert)],env=env,text=True,capture_output=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertNotIn('SYNTHETIC_TMPFS_SECRET_NOT_FOR_LOGS',result.stdout+result.stderr)
+            self.assertEqual((case/'private/bootstrap-98765-1.json').read_text(),plain)
+            self.assertTrue((case/'container-plaintext-removed').is_file())
+            decrypted=case/'decrypted.json'
+            result=subprocess.run([openssl,'cms','-decrypt','-binary','-inform','DER','-in',str(case/'delivery/bootstrap.enc'),'-inkey',str(key),'-out',str(decrypted)],capture_output=True)
+            self.assertEqual(result.returncode,0,'Synthetic bootstrap CMS decryption failed')
+            self.assertEqual(decrypted.read_text(),plain)
+
+    @unittest.skipUnless(BASH,'Bash required')
     def test_real_openssl_chain_cache_and_controlled_ca_repair_preserve_keys(self):
         script=r'''set -euo pipefail
 root=$1; helper=$2
