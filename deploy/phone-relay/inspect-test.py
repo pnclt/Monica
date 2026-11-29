@@ -17,6 +17,17 @@ if not BASH and os.name == "nt":
 
 @unittest.skipUnless(BASH, "Bash required for shell/awk checks")
 class InspectionTests(unittest.TestCase):
+    def test_monica_probes_are_bounded_without_private_config_or_error_text(self):
+        source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
+        probe=source.split("    tls_probe='",1)[1].split("'\n    if ! timeout",1)[0]
+        compile(probe,'synthetic-probe','exec')
+        self.assertIn('timeout=3',probe)
+        self.assertIn('type(error).__name__',probe)
+        self.assertNotIn('str(error)',probe)
+        self.assertNotIn('config.json',probe)
+        self.assertIn('timeout 6s docker exec monica-relay python',source)
+        self.assertIn('timeout 6s python3 -c',source)
+
     def test_shell_syntax(self):
         for script in ("inspect.sh", "inspect-remote.sh"):
             result = subprocess.run([BASH, "-n", script], cwd=HERE, capture_output=True)

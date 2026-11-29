@@ -47,8 +47,8 @@ the owner can independently verify and pin it for later runs.
 - Relay: non-root UID/GID 10001, read-only rootfs, dropped capabilities, bounded
   tmpfs and artifact bind directory; 384 MiB memory limit, as for PostgreSQL.
   PostgreSQL shared_buffers=64MB, max_connections=30, work_mem=2MB.
-- Native Relay TLS listens on container 0.0.0.0:8780, publishes **only** host
-  127.0.0.1:8780. Relay and existing proxy alone join `monica-relay-edge`.
+- Native Relay TLS listens on container 0.0.0.0:8780 with **no host port publish**.
+  Relay and existing proxy alone join `monica-relay-edge`.
   The proxy validates a separate internal CA and `monica-relay` SAN over HTTPS.
   `--behind-tls-proxy` and untrusted forwarded scheme headers are not used.
 - New `sites-enabled/monica-edge.conf` provides HTTPS 443 solely for `/monica/`,
@@ -93,6 +93,11 @@ is not a general production schema-upgrade manager. The existing proxy is never
 restarted. Nginx errors are sanitized; inspect privately if config testing fails.
 
 TLS health checks run before enrollment, and poll briefly after graceful reload.
+Native TLS is checked as container UID 10001 through 127.0.0.1 with the owner CA
+and a three-second request/six-second process bound. Internal Docker networks do
+not rely on host-published port reachability. Public-edge curl checks retain SAN/
+CA verification with connect-timeout=2 seconds and max-time=5 seconds. Errors
+print only exception classes and limited container state, never container logs.
 First installation then creates a pairing code at the **end** of deployment.
 Ordinary updates preserve enrollment. Explicit `bootstrap` mints a new Agent
 principal and five-minute pairing code; old Agent grants are not silently

@@ -135,6 +135,34 @@ if command -v docker >/dev/null 2>&1; then
 fi
 version docker-compose
 
+section 'Monica bounded read-only diagnostics'
+if command -v docker >/dev/null 2>&1; then
+    for container in monica-relay monica-pg; do
+        if ! timeout 5s docker inspect --format 'monica_state: name={{.Name}} status={{.State.Status}} exit_code={{.State.ExitCode}} restart_count={{.RestartCount}}' "$container" 2>/dev/null; then
+            printf 'monica_state: name=%s available=False\n' "$container"
+        fi
+    done
+    # Never load a private config or print exception text. Both probes preserve
+    # certificate/SAN verification against the owner CA and have hard bounds.
+    tls_probe='import json,os,ssl,sys,urllib.request
+label=sys.argv[2]
+if label=="container":print("monica_container_default_uid_ok="+str(os.geteuid()==10001))
+try:
+    context=ssl.create_default_context(cafile=sys.argv[1])
+    with urllib.request.urlopen("https://127.0.0.1:8780/health",context=context,timeout=3) as response:
+        value=json.loads(response.read(16385))
+        ok=response.getcode()==200 and value.get("protocol")=="monica.executor.v1" and value.get("status")=="ok"
+    print("monica_"+label+"_tls_health_ok="+str(ok))
+except Exception as error:
+    print("monica_"+label+"_tls_health_ok=False error_class="+type(error).__name__)'
+    if ! timeout 6s docker exec monica-relay python -c "$tls_probe" /run/monica/upstream-ca.pem container 2>/dev/null; then
+        printf '%s\n' 'monica_container_tls_health_ok=False error_class=ProbeProcessUnavailableOrTimedOut'
+    fi
+    if ! timeout 6s python3 -c "$tls_probe" /opt/monica-relay/private/upstream-ca.pem host 2>/dev/null; then
+        printf '%s\n' 'monica_host_tls_health_ok=False error_class=ProbeProcessUnavailableOrTimedOut'
+    fi
+fi
+
 section 'Service states'
 if command -v systemctl >/dev/null 2>&1; then
     for service in nginx postgresql docker ssh sshd; do

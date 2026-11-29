@@ -20,6 +20,21 @@ BASH=shutil.which('bash') or (str(Path('C:/Program Files/Git/bin/bash.exe')) if 
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_native_tls_probe_is_nonroot_bounded_and_does_not_publish_host_port(self):
+        remote=(HERE/'deploy-remote.sh').read_text()
+        self.assertNotIn('-p 127.0.0.1:8780:8780',remote)
+        self.assertIn('timeout 6s docker exec monica-relay python',remote)
+        probe=remote.split("    native_probe='",1)[1].split("'\n    native_ready",1)[0]
+        compile(probe,'synthetic-native-probe','exec')
+        self.assertIn('os.geteuid()!=10001',probe)
+        self.assertIn('ssl.create_default_context',probe)
+        self.assertIn('timeout=3',probe)
+        self.assertIn('type(error).__name__',probe)
+        self.assertNotIn('str(error)',probe)
+        for line in remote.splitlines():
+            if 'if curl ' in line or line.lstrip().startswith('curl ') or '$(curl ' in line:
+                self.assertIn('--connect-timeout 2 --max-time 5',line)
+
     def test_nonroot_image_permissions_and_preflight_before_transfer(self):
         dockerfile=(HERE/'Dockerfile').read_text()
         runner=(HERE/'deploy.sh').read_text()

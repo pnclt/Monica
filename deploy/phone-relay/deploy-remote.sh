@@ -13,7 +13,7 @@ certs=/data/certs/monica
 source_dir=${1:?Missing extracted source directory}
 fail() { printf 'Deployment error: %s\n' "$1" >&2; exit 1; }
 [[ $(id -u) == 0 ]] || fail 'This reviewed deployment requires the server owner/root'
-for executable in docker openssl python3 curl tar flock; do command -v "$executable" >/dev/null || fail "Required tool missing: $executable"; done
+for executable in docker openssl python3 curl tar flock timeout; do command -v "$executable" >/dev/null || fail "Required tool missing: $executable"; done
 mkdir -p "$root"; chmod 700 "$root"
 exec 9>"$root/deploy.lock"
 flock -n 9 || fail 'Another Monica deployment is running'
@@ -190,13 +190,31 @@ print("Application PostgreSQL role verified: non-superuser, no role/database cre
     docker run --pull=never -d --name monica-relay --label com.monica.managed=phone-relay --restart unless-stopped \
         --network monica-relay-db --memory 384m --pids-limit 128 --cap-drop ALL \
         --security-opt no-new-privileges:true --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
-        -p 127.0.0.1:8780:8780 "${mounts[@]}" "monica-relay:$commit" >/dev/null
+        "${mounts[@]}" "monica-relay:$commit" >/dev/null
     docker network connect --alias monica-relay monica-relay-edge monica-relay
-    for attempt in $(seq 1 30); do
-        if curl -fsS --cacert "$root/private/upstream-ca.pem" https://127.0.0.1:8780/health >/dev/null 2>&1; then break; fi
-        sleep 2
+    # Both Relay networks are internal; host-published ports are not a valid
+    # reachability check. Probe real TLS within the default non-root container,
+    # preserving owner-CA and 127.0.0.1 SAN validation with hard time bounds.
+    native_probe='import json,os,ssl,sys,urllib.request
+try:
+    if os.geteuid()!=10001:raise RuntimeError()
+    context=ssl.create_default_context(cafile="/run/monica/upstream-ca.pem")
+    with urllib.request.urlopen("https://127.0.0.1:8780/health",context=context,timeout=3) as response:
+        value=json.loads(response.read(16385))
+        if response.getcode()!=200 or value.get("protocol")!="monica.executor.v1" or value.get("status")!="ok":raise ValueError()
+    print("Relay non-root native TLS health verified")
+except Exception as error:
+    print("Relay native TLS probe error_class="+type(error).__name__)
+    sys.exit(1)'
+    native_ready=0
+    for attempt in $(seq 1 10); do
+        if timeout 6s docker exec monica-relay python -c "$native_probe" 2>/dev/null; then native_ready=1; break; fi
+        sleep 1
     done
-    curl -fsS --cacert "$root/private/upstream-ca.pem" https://127.0.0.1:8780/health >/dev/null 2>&1 || fail 'Relay native TLS health check failed'
+    if [[ $native_ready != 1 ]]; then
+        docker inspect --format 'relay_state: status={{.State.Status}} exit_code={{.State.ExitCode}} restart_count={{.RestartCount}}' monica-relay 2>/dev/null || true
+        fail 'Relay non-root native TLS health check failed'
+    fi
     if ! docker inspect --format '{{range $name,$net := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$web" | grep -Fxq monica-relay-edge; then
         docker network connect monica-relay-edge "$web"; connected=1
     fi
@@ -262,12 +280,12 @@ EDGE
     docker exec "$web" nginx -t >/dev/null 2>&1 || fail 'New Nginx configuration rejected; restoring backup'
     docker exec "$web" nginx -s reload >/dev/null 2>&1 || fail 'Nginx reload failed; restoring backup'
     # Resolve locally while retaining the configured host for SAN verification.
-    for attempt in $(seq 1 10); do
-        if curl -fsS --cacert "$root/private/edge-ca.pem" --resolve "$curl_resolve" "$base_url/health" >/dev/null 2>&1; then break; fi
+    for attempt in $(seq 1 5); do
+        if curl --connect-timeout 2 --max-time 5 -fsS --cacert "$root/private/edge-ca.pem" --resolve "$curl_resolve" "$base_url/health" >/dev/null 2>&1; then break; fi
         sleep 1
     done
-    curl -fsS --cacert "$root/private/edge-ca.pem" --resolve "$curl_resolve" "$base_url/health" >/dev/null 2>&1 || fail 'Edge HTTPS health check failed; restoring backup'
-    http_status=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $public_host" http://127.0.0.1/monica/health)
+    curl --connect-timeout 2 --max-time 5 -fsS --cacert "$root/private/edge-ca.pem" --resolve "$curl_resolve" "$base_url/health" >/dev/null 2>&1 || fail 'Edge HTTPS health check failed; restoring backup'
+    http_status=$(curl --connect-timeout 2 --max-time 5 -s -o /dev/null -w '%{http_code}' -H "Host: $public_host" http://127.0.0.1/monica/health)
     [[ $http_status == 404 ]] || fail 'Plain HTTP /monica guard failed; restoring backup'
 elif [[ $operation == bootstrap ]]; then
     [[ -f $root/private/installed ]] && managed monica-relay || fail 'Deploy Relay before refreshing enrollment'
