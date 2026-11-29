@@ -115,10 +115,21 @@ if [[ $operation == deploy ]]; then
     cp -a "$source_dir/services/phone-relay" "$release/services/"
     cp -a "$source_dir/deploy/phone-relay" "$release/deploy/"
     cp -a "$source_dir/contracts/phone-executor" "$release/contracts/"
-    printf '%s\n' 'Pulling Python 3.12/PostgreSQL 17 and building isolated Relay image'
-    docker pull python:3.12-slim-bookworm
-    docker pull postgres:17-bookworm
-    docker build --pull=false -t "monica-relay:$commit" -f "$release/deploy/phone-relay/Dockerfile" "$release"
+    printf '%s\n' 'Verifying images transferred from the Actions runner; no server-side registry access'
+    python3 - "$source_dir/runner-images.json" "$commit" <<'PY'
+import json,subprocess,sys
+try:
+    images=json.load(open(sys.argv[1]))
+    expected=set(('python:3.12-slim-bookworm','postgres:17-bookworm','monica-relay:'+sys.argv[2]))
+    if len(images)!=3 or set(row['tag'] for row in images)!=expected:raise ValueError()
+    for row in images:
+        actual=json.loads(subprocess.check_output(['docker','image','inspect',row['tag']],stderr=subprocess.DEVNULL))[0]
+        if actual['Id']!=row['image_id']:raise ValueError()
+except Exception:
+    sys.exit('Transferred Docker image identity validation failed')
+print('All three transferred image IDs match runner evidence')
+PY
+    cp "$source_dir/runner-images.json" "$root/private/runner-images.json"
     for network in monica-relay-db monica-relay-edge; do
         if ! docker network inspect "$network" >/dev/null 2>&1; then
             docker network create --internal --label com.monica.managed=phone-relay "$network" >/dev/null
@@ -137,7 +148,7 @@ if [[ $operation == deploy ]]; then
     else
         mkdir -p "$root/private/pg-init"; chmod 755 "$root/private/pg-init"
         install -m 755 "$source_dir/deploy/phone-relay/deploy-pg-init.sh" "$root/private/pg-init/20-monica.sh"
-        docker run -d --name monica-pg --label com.monica.managed=phone-relay --restart unless-stopped \
+        docker run --pull=never -d --name monica-pg --label com.monica.managed=phone-relay --restart unless-stopped \
             --network monica-relay-db --network-alias monica-pg --memory 384m --pids-limit 150 \
             --mount type=volume,src=monica-relay-pg17,dst=/var/lib/postgresql/data \
             --mount type=bind,src="$root/private/admin-password",dst=/run/secrets/admin-password,readonly \
@@ -169,7 +180,7 @@ if [[ $operation == deploy ]]; then
         --mount type=bind,src="$root/private/upstream-ca.pem",dst=/run/monica/upstream-ca.pem,readonly
         --mount type=bind,src="$root/data/artifacts",dst=/var/lib/monica/artifacts)
     chmod 444 "$root/private/server.pem" "$root/private/upstream-ca.pem"
-    docker run --rm --network monica-relay-db --cap-drop ALL --security-opt no-new-privileges:true \
+    docker run --pull=never --rm --network monica-relay-db --cap-drop ALL --security-opt no-new-privileges:true \
         --entrypoint python "${mounts[@]}" "monica-relay:$commit" -c '
 import json,psycopg,sys
 try:
@@ -179,7 +190,7 @@ try:
 except Exception:
     sys.exit("Application database connection/non-superuser check failed")
 print("Application PostgreSQL role verified: non-superuser, no role/database creation or replication")'
-    docker run --rm --network monica-relay-db --cap-drop ALL --security-opt no-new-privileges:true \
+    docker run --pull=never --rm --network monica-relay-db --cap-drop ALL --security-opt no-new-privileges:true \
         "${mounts[@]}" "monica-relay:$commit" migrate
     if exists monica-relay; then
         managed monica-relay || fail 'Relay container name belongs to another owner'
@@ -188,7 +199,7 @@ print("Application PostgreSQL role verified: non-superuser, no role/database cre
         docker rename monica-relay "$old"
     fi
     relay_changed=1
-    docker run -d --name monica-relay --label com.monica.managed=phone-relay --restart unless-stopped \
+    docker run --pull=never -d --name monica-relay --label com.monica.managed=phone-relay --restart unless-stopped \
         --network monica-relay-db --memory 384m --pids-limit 128 --cap-drop ALL \
         --security-opt no-new-privileges:true --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
         -p 127.0.0.1:8780:8780 "${mounts[@]}" "monica-relay:$commit" >/dev/null
@@ -299,6 +310,9 @@ PY
 docker image inspect --format 'relay_image_id={{.Id}}' "$(docker inspect --format '{{.Image}}' monica-relay)" > "$delivery/image-versions.txt"
 docker image inspect --format 'postgres_repo_digests={{json .RepoDigests}}' postgres:17-bookworm >> "$delivery/image-versions.txt"
 docker image inspect --format 'python_repo_digests={{json .RepoDigests}}' python:3.12-slim-bookworm >> "$delivery/image-versions.txt"
+printf 'runner_resolved_image_evidence=' >> "$delivery/image-versions.txt"
+cat "$root/private/runner-images.json" >> "$delivery/image-versions.txt"
+printf '\n' >> "$delivery/image-versions.txt"
 printf 'edge_leaf_' >> "$delivery/image-versions.txt"
 openssl x509 -in "$root/private/edge-server.pem" -noout -enddate >> "$delivery/image-versions.txt"
 printf 'edge_ca_' >> "$delivery/image-versions.txt"

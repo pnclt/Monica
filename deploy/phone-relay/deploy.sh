@@ -40,13 +40,35 @@ pathlib.Path(sys.argv[1]).write_text(json.dumps(value))
 PY
 run_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 [[ $run_id =~ ^[0-9]+-[0-9]+$ ]] || fail 'Invalid Actions run identity'
+operation=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["operation"])' "$private/deploy-input.json")
 # Explicitly curated context from a clean Actions checkout. No .git, artifacts,
 # private local config, keys, caches or development dependencies are included.
+extra_payload=()
+if [[ $operation == deploy ]]; then
+    context="$private/build-context"; mkdir -m 700 "$context"
+    tar -cf - --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' --exclude='build' \
+        services/phone-relay/monica_relay services/phone-relay/requirements.lock \
+        contracts/phone-executor/v1 deploy/phone-relay | tar -xf - -C "$context"
+    printf '%s\n' 'Preparing Docker images on the Actions runner; ECS will not pull or build'
+    docker pull python:3.12-slim-bookworm
+    docker pull postgres:17-bookworm
+    docker build --pull=false -t "monica-relay:$GITHUB_SHA" -f "$context/deploy/phone-relay/Dockerfile" "$context"
+    python3 - "$private/runner-images.json" "$GITHUB_SHA" <<'PY'
+import json,subprocess,sys
+evidence=[]
+for tag in ('python:3.12-slim-bookworm','postgres:17-bookworm','monica-relay:'+sys.argv[2]):
+    image=json.loads(subprocess.check_output(['docker','image','inspect',tag]))[0]
+    evidence.append({'tag':tag,'image_id':image['Id'],'repo_digests':image.get('RepoDigests') or [],'architecture':image['Architecture']})
+with open(sys.argv[1],'w') as stream:json.dump(evidence,stream,indent=2)
+PY
+    docker save python:3.12-slim-bookworm postgres:17-bookworm "monica-relay:$GITHUB_SHA" | gzip -1 > "$private/images.tar.gz"
+    extra_payload=(runner-images.json)
+fi
 tar -czf "$private/payload.tar.gz" \
     --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' --exclude='build' \
     services/phone-relay/monica_relay services/phone-relay/requirements.lock \
     contracts/phone-executor/v1 deploy/phone-relay \
-    -C "$private" deploy-input.json bootstrap-recipient.pem
+    -C "$private" deploy-input.json bootstrap-recipient.pem "${extra_payload[@]}"
 unset SERVER_SSH_KEY SERVER_KNOWN_HOSTS SERVER_HOST SERVER_USER SERVER_PORT MONICA_BOOTSTRAP_RECIPIENT
 ssh_args=(-F /dev/null -T -p "$port" -l "$user" -i "$private/key" \
     -o BatchMode=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
@@ -55,6 +77,10 @@ ssh_args=(-F /dev/null -T -p "$port" -l "$user" -i "$private/key" \
     -o StrictHostKeyChecking="$strict" -o ConnectTimeout=20 -o ConnectionAttempts=1 \
     -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o LogLevel=ERROR)
 printf 'SSH host-key verification mode: %s\n' "$strict"
+if [[ $operation == deploy ]]; then
+    printf '%s\n' 'Streaming the three-image compressed Docker archive over SSH'
+    ssh "${ssh_args[@]}" -- "$host" 'test "$(id -u)" = 0 && docker load >/dev/null' < "$private/images.tar.gz"
+fi
 ssh "${ssh_args[@]}" -- "$host" 'set -eu; umask 077; stage=$(mktemp -d /tmp/monica-deploy.XXXXXXXX); trap '\''rm -rf -- "$stage"'\'' EXIT; tar -xzf - -C "$stage"; bash "$stage/deploy/phone-relay/deploy-remote.sh" "$stage"' < "$private/payload.tar.gz"
 out=${GITHUB_WORKSPACE:-$PWD}/artifacts/ecs-relay-delivery
 mkdir -p "$out"

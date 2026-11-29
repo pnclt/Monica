@@ -8,6 +8,14 @@ required or installed. The existing application containers/MongoDB are never
 recreated, restarted, queried or modified. Only the proxy gets a config test and
 graceful reload, plus an additional isolated network connection.
 
+Python/PostgreSQL pulls and the curated-source Relay image build run on the
+Actions runner. A compressed `docker save` archive streams over native SSH to
+`docker load` on ECS; no SSH key is part of either archive. ECS verifies all three
+image IDs against runner evidence and never pulls/builds from a registry; every
+server-side `docker run` uses `--pull=never`. The temporary image bundle/context
+are removed by the runners EXIT trap and are not uploaded as artifacts.
+`bootstrap` operations skip pull/build/save/load and reuse deployed images.
+
 ## Trigger and secrets
 
 `.github/workflows/monica-ecs-deploy.yml` runs on the listed branch/path pushes,
@@ -57,6 +65,8 @@ explicitly with normal hostname/SAN verification in the phone and Skill. Later
 public TLS/domain changes require an explicit reviewed configuration update.
 Image tags select the current Python 3.12/PostgreSQL 17 patch series; actual image
 digests are recorded, while Python dependencies are exactly locked in source.
+Runner-resolved RepoDigests are retained in image metadata even where `docker
+load` leaves the servers RepoDigests list empty.
 
 ## Files, rollback and enrollment
 

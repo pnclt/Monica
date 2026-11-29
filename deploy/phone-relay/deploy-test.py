@@ -14,6 +14,18 @@ BASH=shutil.which('bash') or (str(Path('C:/Program Files/Git/bin/bash.exe')) if 
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_server_never_pulls_or_builds_and_runner_preserves_digest_evidence(self):
+        remote=(HERE/'deploy-remote.sh').read_text()
+        runner=(HERE/'deploy.sh').read_text()
+        self.assertNotIn('docker pull ',remote)
+        self.assertNotIn('docker build ',remote)
+        for line in remote.splitlines():
+            if 'docker run ' in line:self.assertIn('--pull=never',line)
+        self.assertIn('docker save python:3.12-slim-bookworm postgres:17-bookworm',runner)
+        self.assertIn('docker load >/dev/null',runner)
+        self.assertIn('runner_resolved_image_evidence=',remote)
+        self.assertIn("actual['Id']!=row['image_id']",remote)
+
     def test_addresses_and_no_configuration_injection(self):
         valid={'operation':'deploy','commit':'a'*40,'run_id':'123-1','public_host':'192.0.2.10'}
         self.assertEqual(configure.validate_input(dict(valid))['san'],'IP:192.0.2.10')
