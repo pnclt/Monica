@@ -15,6 +15,94 @@ version() {
     fi
 }
 
+filter_nginx_dump() {
+    # Both host and container dumps pass through exactly the same allowlist.
+    # Full nginx -T output never reaches logs or a temporary file.
+    awk '
+    function clear() {delete fields; n=0; word=""}
+    function finish_word() {if(word!=""){fields[++n]=word;word=""}}
+    function context(  i,value) {
+        value="root"
+        for(i=1;i<=depth;i++) value=value "/" blocks[i]
+        return value
+    }
+    function emit(  i,value,first) {
+        finish_word(); first=fields[1]
+        if (first ~ /^(listen|server_name|include|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate|ssl_client_certificate)$/) {
+            value=""
+            for (i=2;i<=n;i++) value=value (i==2?"":" ") fields[i]
+            gsub(/[[:cntrl:]]/,"?",value)
+            if (value ~ /data:|-----BEGIN/) value="[inline certificate value redacted]"
+            if (length(value)>2048) value="[oversized metadata redacted]"
+            if (++records<=2000) print "directive: " first " " value " [context=" context() "]"
+        }
+        clear()
+    }
+    function open_block(  kind) {
+        finish_word(); kind=fields[1]
+        if(kind !~ /^(http|stream|server|location|upstream|mail|map|geo|if|types|events|limit_except)$/) kind="block"
+        counts[kind]++; blocks[++depth]=kind "#" counts[kind]
+        if(++records<=2000) print "block: " context()
+        clear()
+    }
+    /^# configuration file / {
+        clear(); quote=""; escaped=0; variable_brace=0; depth=0
+        path=$0; sub(/^# configuration file /,"",path); sub(/:$/,"",path)
+        gsub(/[[:cntrl:]]/,"?",path)
+        if (++records<=2000) print "config_file: " substr(path,1,2048)
+        next
+    }
+    {
+        for (j=1;j<=length($0);j++) {
+            c=substr($0,j,1)
+            if (escaped) {word=word c; escaped=0; continue}
+            if (c=="\\") {escaped=1; continue}
+            if (quote!="") {if(c==quote) quote=""; else word=word c; continue}
+            if (c=="\042" || c=="\047") {quote=c; continue}
+            if (c=="#") break
+            if(c=="{" && word ~ /\$$/) {variable_brace=1;word=word c;continue}
+            if(variable_brace) {word=word c;if(c=="}")variable_brace=0;continue}
+            if(c=="{") {open_block();continue}
+            if(c=="}") {clear();if(depth>0)depth--;continue}
+            if(c==";") {emit();continue}
+            if(c ~ /[[:space:]]/) {finish_word();continue}
+            word=word c
+        }
+        if(quote=="") finish_word(); else word=word " "
+    }
+    END { if(records>2000) print "metadata: truncated after 2000 entries" }
+    '
+}
+
+inspect_nginx() {
+    local context=$1
+    shift
+    printf 'nginx_context: %s\n' "$context"
+    "$@" -T 2>/dev/null | filter_nginx_dump
+    local nginx_status=${PIPESTATUS[0]}
+    if [[ $nginx_status -ne 0 ]]; then
+        printf '%s\n' 'nginx -T: unavailable/invalid config/permission denied (raw diagnostics suppressed)'
+    fi
+    return "$nginx_status"
+}
+
+candidate_config_paths() {
+    local source=$1 destination=$2
+    # Only metadata under relevant Nginx/config mounts, never file contents.
+    case "$destination" in
+        *nginx*|*openresty*|*/conf|*/conf.d|*/config|*/sites-*|/data) ;;
+        *) return ;;
+    esac
+    if [[ -d $source ]]; then
+        find "$source" -maxdepth 4 \( -type f -o -type l \) \
+            \( -name '*.conf' -o -path '*/sites-enabled/*' -o -path '*/sites-available/*' \) \
+            ! -name '*.env' -print 2>/dev/null | head -n 150 | \
+            while IFS= read -r path; do printf 'candidate_config_file: %s\n' "$path"; done
+    elif [[ -f $source && $destination == *.conf ]]; then
+        printf 'candidate_config_file: %s\n' "$source"
+    fi
+}
+
 section 'OS and resources'
 uname -srm
 if [[ -r /etc/os-release ]]; then
@@ -41,7 +129,11 @@ if command -v docker >/dev/null 2>&1; then
     if ! docker info --format 'Docker server: {{.ServerVersion}}; CPUs: {{.NCPU}}; memory bytes: {{.MemTotal}}' 2>/dev/null; then
         printf '%s\n' 'Docker daemon: unavailable to this SSH user'
     fi
+    if ! docker compose version --short 2>/dev/null; then
+        printf '%s\n' 'Docker Compose plugin: unavailable'
+    fi
 fi
+version docker-compose
 
 section 'Service states'
 if command -v systemctl >/dev/null 2>&1; then
@@ -68,52 +160,39 @@ for path in /etc/nginx/nginx.conf /usr/local/nginx/conf/nginx.conf /etc/nginx/co
 done
 if command -v nginx >/dev/null 2>&1; then
     section 'Nginx allowed metadata only'
-    # nginx -T is consumed directly by an allowlist lexer. Its complete output is
-    # never logged or saved, stderr is discarded, and unrelated directives/env
-    # values are never emitted. Quoted semicolons and single-line blocks work.
-    nginx -T 2>/dev/null | awk '
-    function emit(  i,value,first) {
-        if (word != "") { fields[++n]=word; word="" }
-        first=fields[1]
-        if (first ~ /^(listen|server_name|include|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate|ssl_client_certificate)$/) {
-            value=""
-            for (i=2;i<=n;i++) value=value (i==2?"":" ") fields[i]
-            gsub(/[[:cntrl:]]/,"?",value)
-            if (value ~ /data:|-----BEGIN/) value="[inline certificate value redacted]"
-            if (length(value)>2048) value="[oversized metadata redacted]"
-            if (++records<=2000) print "directive: " first " " value
-        }
-        delete fields; n=0
-    }
-    /^# configuration file / {
-        emit(); path=$0; sub(/^# configuration file /,"",path); sub(/:$/,"",path)
-        gsub(/[[:cntrl:]]/,"?",path)
-        if (++records<=2000) print "config_file: " substr(path,1,2048)
-        next
-    }
-    {
-        for (j=1;j<=length($0);j++) {
-            c=substr($0,j,1)
-            if (escaped) {word=word c; escaped=0; continue}
-            if (c=="\\") {escaped=1; continue}
-            if (quote!="") {if(c==quote) quote=""; else word=word c; continue}
-            if (c=="\042" || c=="\047") {quote=c; continue}
-            if (c=="#") break
-            if (c==";" || c=="{" || c=="}") {emit(); continue}
-            if (c ~ /[[:space:]]/) {if(word!=""){fields[++n]=word;word=""};continue}
-            word=word c
-        }
-        if (quote=="" && word!="") {fields[++n]=word;word=""}
-        else if (quote!="") word=word " "
-    }
-    END { if(records>2000) print "metadata: truncated after 2000 entries" }
-    '
-    nginx_status=${PIPESTATUS[0]}
-    if [[ $nginx_status -ne 0 ]]; then
-        printf '%s\n' 'nginx -T: unavailable/invalid config/permission denied (raw diagnostics suppressed)'
-    fi
+    inspect_nginx host nginx || true
 else
     printf '%s\n' 'nginx config metadata: nginx executable unavailable'
+fi
+
+if command -v docker >/dev/null 2>&1; then
+    section 'Running containers: explicit name/image/ports only'
+    docker ps --format 'name={{.Names}} image={{.Image}} ports={{.Ports}}' 2>/dev/null || true
+    section 'Docker network names and drivers only'
+    docker network ls --format 'name={{.Name}} driver={{.Driver}}' 2>/dev/null || true
+    section 'Per-container mounts, networking and Nginx metadata'
+    while IFS= read -r container_id; do
+        [[ $container_id =~ ^[a-f0-9]+$ ]] || continue
+        # Never print docker inspect wholesale: Env/labels/arguments are excluded.
+        identity=$(docker inspect --format '{{.Name}} {{.Config.Image}}' "$container_id" 2>/dev/null) || continue
+        printf '\ncontainer_context: %s\n' "$identity"
+        docker inspect --format 'network_mode={{.HostConfig.NetworkMode}} ports={{json .NetworkSettings.Ports}}' "$container_id" 2>/dev/null || true
+        docker inspect --format '{{range .Mounts}}{{printf "mount: type=%s source=%s destination=%s readOnly=%t\n" .Type .Source .Destination (not .RW)}}{{end}}' "$container_id" 2>/dev/null || true
+        docker inspect --format '{{range $name,$network := .NetworkSettings.Networks}}{{printf "attached_network: %s\n" $name}}{{end}}' "$container_id" 2>/dev/null || true
+        case "${identity,,}" in
+            *nginx*|*openresty*|*tengine*|*linuxserver/swag*)
+                printf '%s\n' 'Nginx-class container: inspecting allowlisted configuration metadata'
+                inspect_nginx "$identity" docker exec "$container_id" nginx || \
+                    inspect_nginx "$identity" docker exec "$container_id" /usr/local/openresty/nginx/sbin/nginx || \
+                    inspect_nginx "$identity" docker exec "$container_id" /usr/sbin/nginx || true
+                # The mount table is already authorized metadata. Search only
+                # candidate config filenames under relevant mounted directories.
+                while IFS=$'\t' read -r source destination; do
+                    [[ -n $source && -n $destination ]] && candidate_config_paths "$source" "$destination"
+                done < <(docker inspect --format '{{range .Mounts}}{{printf "%s\t%s\n" .Source .Destination}}{{end}}' "$container_id" 2>/dev/null)
+                ;;
+        esac
+    done < <(docker ps --quiet 2>/dev/null)
 fi
 
 section 'Inspection finished'

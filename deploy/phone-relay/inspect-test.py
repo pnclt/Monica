@@ -24,7 +24,7 @@ class InspectionTests(unittest.TestCase):
 
     def test_allowlist_handles_blocks_quotes_and_multiline_without_secret_output(self):
         source = (HERE / "inspect-remote.sh").read_text(encoding="utf8")
-        lexer = source.split("nginx -T 2>/dev/null | awk '\n", 1)[1].split("\n    '\n", 1)[0]
+        lexer = source.split("    awk '\n", 1)[1].split("\n    '\n", 1)[0]
         fixture = r'''
 # configuration file /etc/nginx/nginx.conf:
 env OTHER_APP_SECRET=DO_NOT_LOG_1;
@@ -32,6 +32,7 @@ http { include /etc/nginx/conf.d/*.conf;
 server { listen 443 ssl; server_name example.test *.example.test;
 ssl_certificate "/etc/tls/cert;bundle.pem"; set $secret DO_NOT_LOG_2;
 ssl_certificate_key /etc/tls/private.pem;
+include ${prefix}/per-site/*.conf;
 proxy_set_header Authorization "Bearer DO_NOT_LOG_3";
 ssl_certificate data:DO_NOT_LOG_4;
 server_name
@@ -47,12 +48,27 @@ server_name
                          "directive: include /etc/nginx/conf.d/*.conf",
                          "directive: ssl_certificate /etc/tls/cert;bundle.pem",
                          "directive: ssl_certificate_key /etc/tls/private.pem",
+                         "directive: include ${prefix}/per-site/*.conf",
                          "directive: server_name second.example.test",
                          "[inline certificate value redacted]"):
             self.assertIn(expected, result.stdout)
         self.assertNotIn("DO_NOT_LOG", result.stdout)
         self.assertNotIn("proxy_set_header", result.stdout)
         self.assertNotIn("OTHER_APP_SECRET", result.stdout)
+        self.assertIn("[context=root/http#1/server#1]", result.stdout)
+
+    def test_docker_metadata_is_explicit_and_not_full_inspect(self):
+        source = (HERE / "inspect-remote.sh").read_text(encoding="utf8")
+        # Safety check the finite Docker query templates. Container environments,
+        # labels and process arguments must never be selected for logging.
+        for line in source.splitlines():
+            if "docker inspect " in line and not line.lstrip().startswith("#"):
+                self.assertIn("--format ", line)
+                for forbidden in (".Config.Env", ".Config.Labels", ".Config.Cmd", ".Config.Entrypoint"):
+                    self.assertNotIn(forbidden, line)
+        self.assertIn("docker ps --format 'name={{.Names}} image={{.Image}} ports={{.Ports}}'", source)
+        self.assertIn("docker network ls --format 'name={{.Name}} driver={{.Driver}}'", source)
+        self.assertIn("docker compose version --short", source)
 
     def test_invalid_targets_are_rejected_without_echoing_input(self):
         for host, user, port in (("-oProxyCommand=BAD_INPUT", "root", "22"),
