@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_description">由手机本机执行截图、点击和滑动。仅在你主动开启的短时控制会话中执行；可随时停止。不需要电脑、ADB或联网。</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item><item name="android:colorAccent">#315BE8</item>
+        <item name="android:windowLightStatusBar">true</item><item name="android:statusBarColor">#F4F6FA</item>
+        <item name="android:navigationBarColor">#F4F6FA</item><item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowBackground">#F4F6FA</item>
+    </style>
+</resources>

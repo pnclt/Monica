@@ -1,0 +1,54 @@
+{
+  "protocol": "monica.executor.v1",
+  "command_names": [
+    "capture",
+    "observe",
+    "app.open",
+    "notification.open",
+    "back",
+    "tap",
+    "swipe",
+    "input_text",
+    "rules.import_candidate",
+    "rules.validate",
+    "rules.publish",
+    "rules.rollback"
+  ],
+  "terminal_execution_states": [
+    "executed",
+    "failed",
+    "expired",
+    "cancelled",
+    "unknown"
+  ],
+  "delivery_states": [
+    "queued",
+    "sent",
+    "acknowledged"
+  ],
+  "execution_states": [
+    "accepted",
+    "prepared",
+    "dispatched",
+    "executed",
+    "failed",
+    "expired",
+    "cancelled",
+    "unknown"
+  ],
+  "capabilities": [
+    "device.read",
+    "events.read",
+    "screen.read",
+    "ui.control",
+    "rules.manage"
+  ],
+  "limits": {
+    "command_bytes": 262144,
+    "event_batch_bytes": 1048576,
+    "png_bytes": 33554432,
+    "max_command_ttl_ms": 120000,
+    "lease_ttl_ms": 90000,
+    "device_access_ttl_ms": 600000
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"urn:monica:executor:receipt:1",
+  "type":"object",
+  "required":["command_id","device_id","delivery_status","execution_status","result","error"],
+  "properties":{
+    "command_id":{"type":"string","pattern":"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"},
+    "device_id":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"},
+    "delivery_status":{"enum":["queued","sent","acknowledged"]},
+    "execution_status":{"enum":["accepted","prepared","dispatched","executed","failed","expired","cancelled","unknown"]},
+    "result":{"type":"object"},
+    "error":{"oneOf":[{"type":"null"},{"type":"object","required":["code","message","retryable"],"properties":{"code":{"type":"string"},"message":{"type":"string"},"retryable":{"type":"boolean"}},"additionalProperties":false}]}
+  },
+  "additionalProperties":true
+}

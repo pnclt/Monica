@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "viewport": [1080, 2400],
+  "theme": "dark",
+  "keyboard": "closed",
+  "profiles": [
+    {
+      "name": "wechat_home_dark",
+      "page": "wechat.home",
+      "source": "home_train.png",
+      "green_roi": [85, 2200, 185, 2320],
+      "anchors": [
+        {"id": "search", "crop": [872, 170, 923, 220], "search": [840, 140, 950, 245]},
+        {"id": "add", "crop": [979, 167, 1035, 223], "search": [950, 140, 1065, 250]},
+        {"id": "wechat_tab", "crop": [100, 2200, 170, 2270], "search": [70, 2175, 200, 2300]}
+      ]
+    },
+    {
+      "name": "wechat_chat_dark_voice_five_anchors",
+      "page": "wechat.chat",
+      "source": "chat_train_v2.png",
+      "anchors": [
+        {"id": "back", "crop": [43, 168, 76, 218], "search": [20, 140, 105, 245]},
+        {"id": "more", "crop": [974, 178, 1035, 210], "search": [945, 145, 1065, 240]},
+        {"id": "voice", "crop": [26, 2222, 104, 2302], "search": [5, 2195, 130, 2325]},
+        {"id": "emoji", "crop": [867, 2222, 945, 2302], "search": [840, 2195, 970, 2325]},
+        {"id": "add", "crop": [980, 2225, 1048, 2295], "search": [950, 2195, 1075, 2320]}
+      ]
+    }
+  ]
+}

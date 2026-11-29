@@ -2,6 +2,8 @@
 /artifacts/
 **/build/
 **/.gradle/
+**/.venv/
+*.egg-info/
 **/.idea/
 **/local.properties
 *.iml
@@ -9,6 +11,8 @@
 *.aab
 *.keystore
 *.jks
+# Optional local development trust anchor; production uses system CA or explicit owner CA.
+/apps/mobile-agent/app/src/main/assets/relay-dev-ca.pem
 __pycache__/
 *.pyc
 

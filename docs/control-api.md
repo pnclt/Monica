@@ -109,6 +109,17 @@ Provider 的 `call()` 返回 Bundle 中的 `result` 字符串，内容为 JSON�
 
 ## 界面与启停语义
 
+后续助手调试扩展仍使用同一个受保护的 Provider，`api_version` 保持1以兼容原命令：
+
+| 原始方法 | 参数与结果 |
+|---|---|
+| `events_since` | 参数为接收毫秒时间戳，返回不早于游标的至多200条通知记录；读取与写入使用同一串行 I/O 队列 |
+| `notification_open` | 参数为仍有效的微信通知 key，通过其 contentIntent 打开原会话；通知消失时返回错误 |
+| `input` | 无参数读取当前微信编辑器；JSON 参数 `text`、`replace` 用于调试输入法提交文字。仅支持微信焦点，拒绝密码字段，限制8000字符 |
+| `calendar` | JSON 参数 `begin_ms`、`end_ms`，读取至多31天、200个可见手机日历实例；需另外授予 READ_CALENDAR |
+
+调试输入法组件为 `com.monica.notificationlogger/.AssistantInputService`，通过系统 BIND_INPUT_METHOD 绑定；电脑执行器临时切入、读回确认并恢复先前输入法。仅有输入接口不会自动点击发送，聊天标题、已有草稿、点击和后置校验由电脑执行器负责。新增日历权限不包含写日历。完整联调命令和数据流见 [微信助手运行说明](wechat-assistant-runtime.md)。
+
 App 使用同一个 `MonitorController` 实现界面和 API，CLI 修改后界面会刷新配置。
 
 - **开启监听服务**：启用监听组件。界面缺权限时引导用户去系统设置；CLI 可先用 ADB 授权。

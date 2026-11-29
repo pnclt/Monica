@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "viewport": [
+    1080,
+    2400
+  ],
+  "theme": "dark",
+  "keyboard": "closed",
+  "profiles": [
+    {
+      "name": "wechat_home_dark",
+      "page": "wechat.home",
+      "anchors": [
+        {
+          "id": "search",
+          "template": "templates/wechat_home_search.png"
+        },
+        {
+          "id": "add",
+          "template": "templates/wechat_home_add.png"
+        },
+        {
+          "id": "wechat_tab",
+          "template": "templates/wechat_home_wechat_tab.png"
+        }
+      ],
+      "reference_width": 1080
+    },
+    {
+      "name": "wechat_chat_dark_voice_five_anchors",
+      "page": "wechat.chat",
+      "anchors": [
+        {
+          "id": "back",
+          "template": "templates/wechat_chat_back.png"
+        },
+        {
+          "id": "more",
+          "template": "templates/wechat_chat_more.png"
+        },
+        {
+          "id": "voice",
+          "template": "templates/wechat_chat_voice.png"
+        },
+        {
+          "id": "emoji",
+          "template": "templates/wechat_chat_emoji.png"
+        },
+        {
+          "id": "add",
+          "template": "templates/wechat_chat_add.png"
+        }
+      ],
+      "reference_width": 1080
+    }
+  ]
+}

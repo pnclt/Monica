@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.monica.visionbenchmark">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
+    <application android:label="Monica Vision Benchmark" android:debuggable="true" android:allowBackup="false" android:extractNativeLibs="true" />
+    <instrumentation android:name=".VisionBenchmark" android:targetPackage="com.monica.visionbenchmark" android:label="On-device CV and OCR benchmark" />
+</manifest>

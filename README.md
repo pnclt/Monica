@@ -1,6 +1,22 @@
 # Monica
 
-Monica 的整体项目仓库。当前验证手机端通知事件采集，以及系统界面的状态读取、行为观察与控制，后续按需要添加服务端和 Agent 调度组件。
+Monica 的整体项目仓库。当前主线是外部 Agent、私有云 Relay 和 Android 手机执行器；同时保留手机通知采集、系统界面设备桥、端侧视觉基线、页面学习核心和本机会话测试原型。
+
+最新方向：**外部 Agent → 私有云 Relay → Android 手机执行器**。手机负责通知/页面数据采集、OCR/OpenCV和原生操作，不运行模型或任务规划；规划、上下文、记忆及调度交给外部 Agent。手机主动建立 HTTPS/WSS 连接，日常执行不经 ADB。Relay 本身也不运行模型或定时任务 worker。
+
+0.6.0已实现 Relay、设备配对、鉴权、网络指令与 Skill 客户端。真实 PostgreSQL＋LAN TLS/WSS 链路已在 Pixel 6 跑通截图、原生点击/滑动/中文输入、微信首页/聊天页只读识别，以及重复/过期/旧帧拒绝、停止后新租约恢复；合成 Android 通知的断线缓存与重连去重也已通过。双模拟设备的实际 TLS 并发已通过，尚非双真机。当前 USB 仍物理连接，本轮不是拔线验收；真实新微信通知尚未验收。已授权的 ECS `/monica` 部署正在进行，公网链路待复验。具体证据和边界见[Relay 联调验收记录](docs/phone-executor-relay-validation.md)。迁移分工见[执行器方案](docs/cloud-agent-phone-executor-plan.md)、[模块实现计划](docs/phone-executor-detailed-implementation-plan.md)和[鉴权设计](docs/phone-executor-auth-design.md)。此前[手机自主Agent规划](docs/mobile-agent-implementation-plan.md)和[案例对比](docs/mobile-agent-open-source-comparison.md)保留为历史与技术参考；历史计划中的“尚未实现”以本次验收记录为准。
+
+## 开发与接入入口
+
+| 组件 | 入口 | 职责 |
+|---|---|---|
+| 私有云 Relay | [服务端部署与测试](services/phone-relay/README.md) | 配对、鉴权、租约、事件、命令及图片转发；包含 Linux VPS 部署步骤 |
+| Android 执行器 | [手机端说明](apps/mobile-agent/README.md#060-relay-integration) | 主动联网、端侧感知、原生执行、停止及持久化回执 |
+| 外部 Agent 接入 | [phone-executor Skill](integrations/phone-executor/SKILL.md)、[调用流程](integrations/phone-executor/references/workflow.md) | 发现能力、取得租约、观察页面、提交单条命令与查询结果 |
+| 统一协议 | [v1 契约](contracts/phone-executor/v1/CONTRACT.md)、[命令 Schema](contracts/phone-executor/v1/command.schema.json)、[协议 Schema](contracts/phone-executor/v1/protocol.json) | 冻结 `monica.executor.v1` 线格式、权限与状态含义 |
+| 验收边界 | [本轮验证记录](docs/phone-executor-relay-validation.md) | 区分单元/契约测试、模拟设备和真机证据 |
+
+先部署带 TLS 的 Relay 并创建限定权限的配对信息，再在手机上配对、开启连接；外部 Agent 使用自己的凭据通过 Skill 调用。截图/操作需要有效租约和当前页面证据。已入队或已提交 Android 不等于业务成功，超时后查询原命令，不自动重复点击。ECS 部署、公网链路、长时后台运行和真实新微信通知尚未完成验收；外部 Agent worker 与业务调度需要另外部署。
 
 ## 目录
 
@@ -8,17 +24,27 @@ Monica 的整体项目仓库。当前验证手机端通知事件采集，以及�
 Monica/
 ├── apps/
 │   ├── android/           # Android App：系统通知监听、本地日志和导出
-│   └── device-bridge/     # Monica 设备桥：UiAutomation 状态、事件与系统层控制
-├── services/             # 服务端组件预留，目前没有服务实现
+│   ├── device-bridge/     # Monica 设备桥：UiAutomation 状态、事件与系统层控制
+│   ├── mobile-agent/      # 手机执行器：原生控制、OCR/CV、规则库和已合并通知采集
+│   └── vision-benchmark/  # 端侧 OpenCV / OCR 基线验证（已冻结）
+├── services/
+│   ├── phone-relay/      # 私有云 HTTPS/WSS Relay、PostgreSQL 与鉴权
+│   └── visual-agent/     # 页面学习库 / CLI、Codex 多轮会话测试服务
+├── integrations/
+│   └── phone-executor/   # 外部 Agent Skill、标准库 HTTP 客户端与契约测试
+├── contracts/
+│   └── phone-executor/   # 冻结的 v1 命令与 REST/WSS 协议
 ├── tools/
 │   └── monica.py          # 模型可调用的 ADB CLI，输出 JSON
 └── docs/
     └── architecture.md   # 当前边界及后续架构方向
 ```
 
-手机 App 内的通知监听服务是 Android 组件；未来的后端服务放在 `services/`，两者分别维护。
+手机 App 内的通知监听服务是 Android 组件；后端 Relay 位于 `services/phone-relay/`，两者分别维护。
 
 ## 当前可用
+
+当前0.6.0执行器已合并通知采集、视觉/控制和 Relay 网络通道，外部Agent接入包见[phone-executor Skill](integrations/phone-executor/SKILL.md)。以下保留已有组件能力和历史原型记录；电脑版助手及0.2–0.4手机任务循环不在当前手机执行路径中。各阶段历史结果不代替[本轮联网验收](docs/phone-executor-relay-validation.md)。
 
 - 选择要监控的 Android App，通过系统通知回调接收事件。
 - 记录本地 JSONL 日志，可选择是否包含通知标题和正文。
@@ -27,13 +53,31 @@ Monica/
 - 通过 ADB CLI 授予通知使用权、查找 App、修改名单和控制监听。
 - 包含 PowerShell 离线构建脚本、ADB 取日志脚本和实机验证入口。
 - Monica Device Bridge 提供界面控件树、截图、有限会话的事件观察，以及桌面、通知栏、快捷设置等系统层操作。
+- 通用页面学习核心提供规则 Schema、提示词、提案校验、原图模板裁剪和候选版本库；可用合成示例离线运行。
+- 本机会话测试接口处理多轮文字与 PNG，保存各自历史并支持重启后继续；新增 OpenAI Chat Completions 兼容子集，可配置切换 Codex 测试后端与兼容模型 API。
+- 微信助手原型通过 ADB 接收通知增量，调用模型后执行文字回复、手机日历查询和每周原生接龙；支持任务去重、执行校验与持久化。
+- 本机调用查看页显示请求、回复、耗时、手机执行步骤和定时触发结果。
+- 新增独立手机 Agent P0 APK：截图、点击、滑动、中文输入均由手机原生服务执行；Pixel 6连接状态与物理拔线自测均通过，真实App适配已完成连接状态检查。
+- 手机Agent已接入P1原型：可配置兼容模型API，手机持有目标与上下文，逐步执行并重新截图；测试页真实模型联调与模拟协议验证已完成，多个真实App和独立网络任务尚未验收。见[P1运行时](docs/mobile-agent-runtime.md)。
+- P2已将OCR/OpenCV接入手机：微信首页／聊天页的三模式对比各3次，本地读取工具使规划调用3→2，总耗时中位数32.625→28.144秒；只换OCR/CV未减少规划调用。未知页原图兜底与识别中停止已验证。见[实测报告](docs/pixel6-vision-fast-path-validation.md)。
+- 0.4.0跑通微信首页／聊天页的模型页面学习、候选验证、发布／回滚，以及关闭人工模板后的原生只读操作；未知页原图兜底、学习中停止、息屏取消与显式恢复均有实机记录。11个正负及布局变体样本手机回放通过。见[视觉与控制闭环验收](docs/mobile-agent-visual-control-acceptance.md)。
 
 开始使用、编译及测试请看 [Android App 说明](apps/android/README.md)。模型控制见 [ADB CLI 与控制接口](docs/control-api.md)，设计方向见 [架构说明](docs/architecture.md)。
 
-设备状态和系统界面控制见 [Monica Device Bridge 使用说明](apps/device-bridge/README.md)。设备桥是独立的调试 APK，通过 ADB 启动 Instrumentation；当前没有手机端操作界面。App 内部控件识别、OCR 和视觉补充方案留待后续扩展。
+手机原生控制通道见 [手机执行器说明](apps/mobile-agent/README.md) 和 [Pixel 6原生控制验证](docs/pixel6-native-control-validation.md)。历史版本实现过单App规划循环和微信两类页面的视觉学习闭环；当前手机停用本地规划，通用规划、长期记忆和调度交由外部 Agent，网络链路按本轮记录单独验收。
 
-当前没有服务端、网络上报或大模型控制功能，接口和服务端技术栈暂未确定。
+设备状态和系统界面控制见 [Monica Device Bridge 使用说明](apps/device-bridge/README.md)。设备桥是独立的调试 APK，通过 ADB 启动 Instrumentation；当前没有手机端操作界面，也尚未集成 App 内部视觉识别。独立基线结果见 [Pixel 6 视觉实测](docs/pixel6-vision-validation.md)。
+
+历史本机会话接口及 [调用查看页](docs/call-inspector.md)使用 `http://127.0.0.1:8765/`，它是推理测试接口，不是 Relay 控制地址；管理用法见 [会话测试服务](docs/local-session-test-service.md)，可替换模型的调用方式见 [API 兼容与配置](docs/model-api-compatibility.md)。该原型推理沿用现有 Codex 登录，没有部署本地模型权重。微信助手的历史运行条件、已验证范围与待验收项目见 [最小闭环说明](docs/wechat-assistant-runtime.md)。页面学习核心见 [实施计划](docs/visual-agent-implementation-plan.md)；当前 Relay 尚未发布规则网络导入能力。
 
 ## 本地文件
 
 编译产物、手机通知日志、截图、本机 SDK 配置和签名文件不入库。`artifacts/` 可用于本地保存 APK 和取出的日志；各组件的构建产物保存在自己的 `build/` 下。
+
+## 开源协议
+
+除另有说明外，本仓库的代码和文档均采用 **GNU General Public License v3.0 only（GPL-3.0-only）**，仅限第 3 版。完整条款见 [LICENSE](LICENSE)。
+
+你可以在该协议约定下使用、修改和分发本项目，包括商业用途。分发本项目或其衍生作品时，须遵守 GPL 3.0 关于许可证保留、修改说明及相应源码提供等要求。
+
+本项目按“现状”提供，不附带任何明示或默示的担保，具体以许可证条款为准。

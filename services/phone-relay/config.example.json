@@ -1,0 +1,6 @@
+{
+  "database_url": "postgresql://relay_user:CHANGE_ME@127.0.0.1:5432/monica_relay",
+  "artifacts_dir": "/var/lib/monica-relay/artifacts",
+  "ssl_certfile": "/etc/monica-relay/tls/server.pem",
+  "ssl_keyfile": "/etc/monica-relay/tls/server-key.pem"
+}

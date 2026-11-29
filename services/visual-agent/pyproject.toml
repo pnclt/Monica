@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "monica-visual-agent"
+version = "0.1.0"
+description = "Provider-neutral page-learning contracts and candidate store for Monica"
+requires-python = ">=3.11"
+dependencies = ["Pillow>=10.4,<13", "jsonschema>=4.23,<5"]
+
+[project.optional-dependencies]
+api-test = ["openai>=2,<4"]
+assistant = ["opencv-python-headless>=4.10,<6", "onnxruntime>=1.20,<2", "numpy>=2,<3"]
+
+[project.scripts]
+monica-visual = "monica_visual.cli:main"
+
+[tool.setuptools.package-data]
+monica_visual = ["schemas/*.json", "prompts/*.txt", "ui/*.html", "ui/*.css", "ui/*.js"]
+
+[tool.setuptools.packages.find]
+include = ["monica_visual*"]

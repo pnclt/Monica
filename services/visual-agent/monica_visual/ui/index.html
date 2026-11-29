@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Monica · 调用过程</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%23137b6a'/%3E%3Ctext x='8' y='29' fill='white' font-family='sans-serif' font-size='27'%3EM%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/ui/static/dashboard.css">
+  <script src="/ui/static/dashboard.js" defer></script>
+</head>
+<body>
+<aside class="sidebar">
+  <div class="brand"><span class="brand-mark">M</span><div><strong>Monica</strong><small>本机 Agent 控制台</small></div></div>
+  <div class="nav-label">运行过程</div>
+  <nav aria-label="查看内容">
+    <button class="nav-item active" data-view="calls"><span class="nav-icon">↗</span><span>模型调用</span><span id="nav-count" class="nav-count">0</span></button>
+    <button class="nav-item" data-view="tasks"><span class="nav-icon">▤</span><span>手机任务</span></button>
+    <button class="nav-item" data-view="jobs"><span class="nav-icon">◷</span><span>定时任务</span></button>
+  </nav>
+  <div class="sidebar-bottom"><div class="connection"><i id="connection-dot"></i><span id="connection-text">正在连接服务</span></div><p>127.0.0.1:8765</p><p id="backend-label">读取模型配置…</p><small>本页只读，调用协议保持不变。</small></div>
+</aside>
+<main>
+  <header><div><div class="eyebrow">MONICA / OBSERVABILITY</div><h1 id="page-title">模型调用</h1><p id="page-description">查看真实请求、模型返回和每个执行阶段。</p></div><div class="header-actions"><label class="toggle"><input id="auto-refresh" type="checkbox" checked>自动刷新</label><button id="refresh" class="button">刷新</button></div></header>
+  <section id="metrics" class="metrics" aria-label="模型调用统计"></section>
+  <section class="workspace">
+    <div class="master panel"><div class="list-toolbar"><strong id="list-heading">调用记录</strong><label class="follow"><input type="checkbox" id="follow-latest" checked>跟随最新</label></div><div class="search-wrap"><input id="search" type="search" placeholder="搜索会话、输入内容或状态" aria-label="搜索记录"></div><div id="record-list" class="record-list"></div><div id="last-updated" class="list-footer">等待数据</div></div>
+    <article id="detail" class="detail panel" aria-live="polite"><div class="empty"><div class="empty-icon">↗</div><h2>从一条真实调用开始</h2><p>调用模型接口或给助手发消息后，这里会显示请求与回复。</p></div></article>
+  </section>
+  <footer>阶段日志实时更新。当前模型接口为非流式，完整回复返回后展示；不显示模型的内部推理。</footer>
+</main>
+</body></html>

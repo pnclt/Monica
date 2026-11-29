@@ -38,10 +38,29 @@ public final class ControlProvider extends ContentProvider {
                 case "recording_resume": MonitorController.setRecording(getContext(), true); break;
                 case "content_on": MonitorController.setContent(getContext(), true); break;
                 case "content_off": MonitorController.setContent(getContext(), false); break;
+                case "events_since":
+                    long after=Long.parseLong(argument);
+                    if(after<0)throw new IllegalArgumentException("Invalid event cursor");
+                    result.put("events",EventLog.since(getContext(),after));break;
+                case "notification_open": NotificationCaptureService.openNotification(argument);break;
+                case "input": result.put("input",AssistantInputService.call(argument));break;
+                case "calendar":
+                    JSONObject range=new JSONObject(argument);long begin=range.getLong("begin_ms"),end=range.getLong("end_ms");
+                    if(begin<0||end<=begin||end-begin>31L*86400000)throw new IllegalArgumentException("Calendar range must be 1 ms to 31 days");
+                    android.net.Uri.Builder builder=android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon();
+                    android.content.ContentUris.appendId(builder,begin);android.content.ContentUris.appendId(builder,end);
+                    JSONArray rows=new JSONArray();
+                    try(Cursor cursor=getContext().getContentResolver().query(builder.build(),new String[]{"title","begin","end","allDay","eventLocation"},
+                            "visible=1",null,"begin ASC")) {
+                        if(cursor!=null)while(cursor.moveToNext()&&rows.length()<200)rows.put(new JSONObject()
+                            .put("title",cursor.getString(0)).put("begin_ms",cursor.getLong(1)).put("end_ms",cursor.getLong(2))
+                            .put("all_day",cursor.getInt(3)!=0).put("location",cursor.getString(4)));
+                    }
+                    result.put("calendar",rows);break;
                 case "help":
                     result.put("methods", new JSONArray(new String[]{"status", "apps", "packages_set", "packages_add",
                             "packages_remove", "service_start", "service_stop", "recording_pause", "recording_resume",
-                            "content_on", "content_off", "help"}));
+                            "content_on", "content_off", "events_since", "notification_open", "input", "calendar", "help"}));
                     result.put("permission_note", "Notification access must be granted by the user or adb shell cmd notification allow_listener.");
                     break;
                 default: throw new IllegalArgumentException("Unknown command: " + method);

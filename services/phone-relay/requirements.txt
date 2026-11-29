@@ -1,0 +1,6 @@
+starlette==1.10.0
+uvicorn==0.55.0
+psycopg[binary]==3.3.9
+jsonschema==4.26.0
+websockets==17.4
+httpx==0.29.0

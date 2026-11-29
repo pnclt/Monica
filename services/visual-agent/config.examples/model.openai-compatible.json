@@ -1,0 +1,7 @@
+{
+  "backend": "openai_compatible",
+  "base_url": "https://YOUR_PROVIDER/v1",
+  "model": "YOUR_VISION_MODEL",
+  "api_key_env": "MONICA_MODEL_API_KEY",
+  "timeout": 180
+}

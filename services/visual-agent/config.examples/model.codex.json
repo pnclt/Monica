@@ -1,0 +1,6 @@
+{
+  "backend": "codex",
+  "model": "monica-test",
+  "codex": "codex",
+  "timeout": 180
+}

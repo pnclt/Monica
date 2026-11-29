@@ -1,0 +1,10 @@
+{
+  "state_dir": "artifacts/assistant/runtime",
+  "device": "YOUR_ADB_DEVICE_ID",
+  "ocr_assets": "apps/vision-benchmark/build/assets",
+  "template_data": "artifacts/pixel6-vision",
+  "profiles": "apps/vision-benchmark/profiles/wechat-dark-1080x2400.json",
+  "model_service_dir": "artifacts/visual-agent/session-service",
+  "groups": ["我的助理"],
+  "aliases": ["Monica"]
+}

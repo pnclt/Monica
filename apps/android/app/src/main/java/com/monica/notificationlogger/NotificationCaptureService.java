@@ -17,6 +17,17 @@ public final class NotificationCaptureService extends NotificationListenerServic
     private final LinkedHashMap<String, Boolean> seen = new LinkedHashMap<>();
 
     static boolean isConnected() { return connected; }
+    static void openNotification(String key) throws Exception {
+        NotificationCaptureService service=instance;
+        if(service==null||!connected)throw new IllegalStateException("Notification listener is not connected");
+        for(StatusBarNotification item:service.getActiveNotifications()) {
+            if(item.getKey().equals(key)&&"com.tencent.mm".equals(item.getPackageName())) {
+                if(item.getNotification().contentIntent==null)throw new IllegalStateException("Notification has no content intent");
+                item.getNotification().contentIntent.send();return;
+            }
+        }
+        throw new IllegalArgumentException("WeChat notification is no longer active");
+    }
 
     @Override public void onCreate() { super.onCreate(); instance = this; }
 
@@ -99,6 +110,8 @@ public final class NotificationCaptureService extends NotificationListenerServic
         putText(event, "text", extras.getCharSequence(Notification.EXTRA_TEXT));
         putText(event, "big_text", extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
         putText(event, "sub_text", extras.getCharSequence(Notification.EXTRA_SUB_TEXT));
+        putText(event, "conversation_title", extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE));
+        event.put("is_group_conversation",extras.getBoolean("android.isGroupConversation",false));
         CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
         if (lines != null) {
             JSONArray array = new JSONArray();

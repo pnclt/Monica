@@ -65,6 +65,26 @@ final class EventLog {
     static void observe(Runnable observer) { OBSERVERS.add(observer); }
     static void stopObserving(Runnable observer) { OBSERVERS.remove(observer); }
     static String lastError() { return error; }
+    static org.json.JSONArray since(Context context,long after) throws Exception {
+        java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
+        org.json.JSONArray result=new org.json.JSONArray();
+        java.util.concurrent.atomic.AtomicReference<Exception> failure=new java.util.concurrent.atomic.AtomicReference<>();
+        IO.execute(()->{
+            try {
+                for(File file:files(context))try(BufferedReader reader=new BufferedReader(new InputStreamReader(new FileInputStream(file),StandardCharsets.UTF_8))) {
+                    String line;while((line=reader.readLine())!=null) {
+                        JSONObject value=new JSONObject(line);
+                        if("notification_posted".equals(value.optString("event"))&&value.optLong("received_at_ms")>=after) {
+                            result.put(value);if(result.length()>=200)break;
+                        }
+                    }
+                    if(result.length()>=200)break;
+                }
+            } catch(Exception e) { failure.set(e); } finally { latch.countDown(); }
+        });
+        if(!latch.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new IOException("Notification read timed out");
+        if(failure.get()!=null)throw failure.get();return result;
+    }
     static void notifyChanged() {
         MAIN.post(() -> { for (Runnable observer : OBSERVERS) observer.run(); });
     }

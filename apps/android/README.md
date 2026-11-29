@@ -4,7 +4,7 @@
 
 本组件位于整体仓库的 `apps/android/`。后端服务预留在仓库根目录 `services/`，参见 [项目说明](../../README.md) 和 [架构方向](../../docs/architecture.md)。下面的构建和测试命令均在 `apps/android/` 目录执行。
 
-v0.2.0 增加了真正的监听服务启停、停止并退出，以及模型可调用的 ADB CLI。授权、查找 App、增删监听包名和状态 JSON 的完整用法见 [控制接口](../../docs/control-api.md)。
+v0.2.0 增加了真正的监听服务启停、停止并退出，以及模型可调用的 ADB CLI。后续调试实现另增加受相同权限保护的通知增量读取、微信通知定位、Unicode 输入法和只读手机日历查询，为 [电脑端微信助手](../../docs/wechat-assistant-runtime.md)提供执行能力；手机 App 自身不调用模型。授权、查找 App、增删名单和状态 JSON 的完整用法见 [控制接口](../../docs/control-api.md)。
 
 ## 手机上怎么试
 
