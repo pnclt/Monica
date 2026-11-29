@@ -40,28 +40,8 @@ managed() { [[ $(docker inspect --format '{{index .Config.Labels "com.monica.man
 exists() { docker inspect "$1" >/dev/null 2>&1; }
 cli() { docker exec monica-relay python -m monica_relay --config /run/monica/config.json "$@"; }
 
-# CA keys stay on the server. Only public CAs and CMS ciphertext leave it.
-ca() {
-    local name=$1 subject=$2
-    if [[ ! -s $root/private/$name.pem ]]; then
-        openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 3650 -subj "$subject" \
-            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
-            -keyout "$root/private/$name-key.pem" -out "$root/private/$name.pem" >/dev/null 2>&1
-        chmod 600 "$root/private/$name-key.pem"
-    fi
-}
-leaf() {
-    local name=$1 ca_name=$2 subject=$3 alternatives=$4
-    local ext="$root/private/$name.ext"
-    printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$alternatives" > "$ext"
-    openssl req -new -newkey rsa:2048 -sha256 -nodes -subj "$subject" \
-        -keyout "$root/private/$name-key.pem" -out "$root/private/$name.csr" >/dev/null 2>&1
-    openssl x509 -req -sha256 -days 397 -in "$root/private/$name.csr" \
-        -CA "$root/private/$ca_name.pem" -CAkey "$root/private/$ca_name-key.pem" -CAcreateserial \
-        -extfile "$ext" -out "$root/private/$name.pem" >/dev/null 2>&1
-    chmod 600 "$root/private/$name-key.pem"
-    rm -f "$root/private/$name.csr" "$ext"
-}
+# Explicit configs and strict cache checks avoid default v3_ca/-addext duplicates.
+source "$source_dir/deploy/phone-relay/deploy-tls.sh"
 
 backup=''; old=''; relay_changed=0; connected=0; nginx_changed=0; successful=0; cert_dir_created=0
 rollback() {
@@ -152,15 +132,9 @@ if [[ $operation == deploy ]]; then
     docker exec monica-pg pg_isready -h 127.0.0.1 -U monica_admin -d postgres >/dev/null 2>&1 || fail 'PostgreSQL not ready'
     ca upstream-ca '/CN=Monica Relay Internal CA'
     ca edge-ca '/CN=Monica Development Edge CA'
-    if [[ ! -f $root/private/server.pem ]] || ! openssl x509 -in "$root/private/server.pem" -checkend 86400 -noout >/dev/null 2>&1; then
-        leaf server upstream-ca '/CN=monica-relay' 'DNS:monica-relay,DNS:localhost,IP:127.0.0.1'
-    fi
-    if [[ ! -f $root/private/edge-server.pem || ! -f $root/private/edge-host ]] || \
-       [[ $(cat "$root/private/edge-host") != "$public_host" ]] || \
-       ! openssl x509 -in "$root/private/edge-server.pem" -checkend 86400 -noout >/dev/null 2>&1; then
-        leaf edge-server edge-ca '/CN=Monica Development Relay' "$san"
-        printf '%s' "$public_host" > "$root/private/edge-host"
-    fi
+    leaf server upstream-ca '/CN=monica-relay' 'DNS:monica-relay,DNS:localhost,IP:127.0.0.1'
+    leaf edge-server edge-ca '/CN=Monica Development Relay' "$san"
+    printf '%s' "$public_host" > "$root/private/edge-host"
     chown 10001:10001 "$root/private/server-key.pem"; chmod 400 "$root/private/server-key.pem"
     mounts=(--mount type=bind,src="$root/private/config.json",dst=/run/monica/config.json,readonly
         --mount type=bind,src="$root/private/server.pem",dst=/run/monica/server.pem,readonly

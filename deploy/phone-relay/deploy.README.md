@@ -70,6 +70,20 @@ CA**, not a publicly trusted certificate. CAs last 3650 days, leaf certificates
 Python/PostgreSQL image digests appear in delivery metadata. Trust edge-ca.pem
 explicitly with normal hostname/SAN verification in the phone and Skill. Later
 public TLS/domain changes require an explicit reviewed configuration update.
+TLS generation uses a self-contained OpenSSL req/extension configuration rather
+than combining system v3_ca defaults and `-addext`. The latter duplicated CA
+extensions on the inspected OpenSSL 1.1.1 host, causing issuer verification
+failure; OpenSSL 3 behavior may differ. Cached CA/leaf certificates must pass
+unique BasicConstraints/KeyUsage/SKI/AKI checks, key matching, expiry checks and
+strict self-chain or server-chain/purpose/SAN verification. Invalid public CA
+certificates are backed up and re-signed with the original private key. A
+parseable CA certificate whose key does not match is rejected. Invalid leaf
+certificates are backed up and re-signed with retained leaf keys; valid leaves
+are reused. Backups of certificates/keys stay under root-only private storage.
+The actual local OpenSSL regression exercises chain verification, independent
+config behavior, controlled CA repair without key rotation, cached valid leaf
+reuse, wrong-SAN repair and mismatched-CA-key rejection. It does not replace the
+separate real ECS OpenSSL 1.1.1/phone acceptance checks.
 Image tags select the current Python 3.12/PostgreSQL 17 patch series; actual image
 digests are recorded, while Python dependencies are exactly locked in source.
 Runner-resolved RepoDigests are retained in image metadata even where `docker

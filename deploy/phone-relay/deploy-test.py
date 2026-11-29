@@ -132,7 +132,7 @@ class ConfigurationTests(unittest.TestCase):
 @unittest.skipUnless(BASH,'Bash required')
 class ShellTests(unittest.TestCase):
     def test_shell_syntax(self):
-        for name in ('deploy.sh','deploy-remote.sh','deploy-pg-init.sh'):
+        for name in ('deploy.sh','deploy-remote.sh','deploy-pg-init.sh','deploy-tls.sh'):
             result=subprocess.run([BASH,'-n',name],cwd=HERE,capture_output=True)
             self.assertEqual(result.returncode,0,result.stderr.decode())
 
@@ -171,6 +171,79 @@ docker() { printf '%s\\n' "$*" >> "$case_dir/docker.log"; }
 
 
 class EncryptionTests(unittest.TestCase):
+    @unittest.skipUnless(BASH,'Bash required')
+    def test_real_openssl_chain_cache_and_controlled_ca_repair_preserve_keys(self):
+        script=r'''set -euo pipefail
+root=$1; helper=$2
+if command -v cygpath >/dev/null; then root=$(cygpath -u "$root");helper=$(cygpath -u "$helper");fi
+mkdir -p "$root/private"
+cat > "$root/default.cnf" <<'CONFIG'
+[req]
+distinguished_name=dn
+x509_extensions=wrong_default
+[dn]
+CN=wrong-default
+[wrong_default]
+basicConstraints=critical,CA:FALSE
+CONFIG
+export OPENSSL_CONF="$root/default.cnf"
+source "$helper"
+run_id=1-1
+ca upstream-ca '/CN=Monica Relay Internal CA'
+ca edge-ca '/CN=Monica Development Edge CA'
+leaf server upstream-ca '/CN=monica-relay' 'DNS:monica-relay,DNS:localhost,IP:127.0.0.1'
+leaf edge-server edge-ca '/CN=Monica Development Relay' 'IP:192.0.2.10'
+tls_ca_valid upstream-ca; tls_ca_valid edge-ca
+tls_leaf_valid server upstream-ca 'DNS:monica-relay,DNS:localhost,IP:127.0.0.1'
+tls_leaf_valid edge-server edge-ca 'IP:192.0.2.10'
+cp "$root/private/upstream-ca-key.pem" "$root/original-ca-key"
+cp "$root/private/server-key.pem" "$root/original-leaf-key"
+cp "$root/private/server.pem" "$root/original-leaf"
+ca upstream-ca '/CN=Monica Relay Internal CA'
+leaf server upstream-ca '/CN=monica-relay' 'DNS:monica-relay,DNS:localhost,IP:127.0.0.1'
+cmp -s "$root/private/server.pem" "$root/original-leaf"
+# Replace only the CA public cert with an invalid non-CA, retaining its key.
+openssl req -new -x509 -sha256 -days 3650 -key "$root/private/upstream-ca-key.pem" \
+    -config "$root/default.cnf" -extensions wrong_default -subj '/CN=Monica Relay Internal CA' \
+    -out "$root/private/upstream-ca.pem" >/dev/null 2>&1
+if tls_ca_valid upstream-ca; then exit 81; fi
+run_id=2-1
+ca upstream-ca '/CN=Monica Relay Internal CA'
+cmp -s "$root/private/upstream-ca-key.pem" "$root/original-ca-key"
+test -s "$root/private/tls-backups/2-1/upstream-ca.pem"
+test -s "$root/private/tls-backups/2-1/upstream-ca-key.pem"
+leaf server upstream-ca '/CN=monica-relay' 'DNS:monica-relay,DNS:localhost,IP:127.0.0.1'
+cmp -s "$root/private/server.pem" "$root/original-leaf"
+# A still-unexpired but wrong-SAN leaf must not be reused.
+run_id=3-1
+leaf server upstream-ca '/CN=monica-relay' 'DNS:wrong.example.test'
+if tls_leaf_valid server upstream-ca 'IP:127.0.0.1'; then exit 82; fi
+run_id=4-1
+leaf server upstream-ca '/CN=monica-relay' 'DNS:monica-relay,DNS:localhost,IP:127.0.0.1'
+cmp -s "$root/private/server-key.pem" "$root/original-leaf-key"
+test -s "$root/private/tls-backups/4-1/server.pem"
+test -s "$root/private/tls-backups/4-1/server-key.pem"
+tls_ca_valid upstream-ca; tls_ca_valid edge-ca
+tls_leaf_valid server upstream-ca 'DNS:monica-relay,DNS:localhost,IP:127.0.0.1'
+tls_leaf_valid edge-server edge-ca 'IP:192.0.2.10'
+cp "$root/private/upstream-ca.pem" "$root/ca-before-mismatched-key"
+cp "$root/private/edge-ca-key.pem" "$root/private/upstream-ca-key.pem"
+run_id=5-1
+if ca upstream-ca '/CN=Monica Relay Internal CA'; then exit 83; fi
+cmp -s "$root/private/upstream-ca.pem" "$root/ca-before-mismatched-key"
+cp "$root/original-ca-key" "$root/private/upstream-ca-key.pem"
+tls_ca_valid upstream-ca
+openssl version
+printf '%s\n' 'Real OpenSSL chain/unique extensions/SAN/cache/CA-key-retention checks passed'
+'''
+        with tempfile.TemporaryDirectory(prefix='monica-real-tls-') as folder:
+            env=dict(os.environ)
+            if os.name=='nt':env['MSYS2_ARG_CONV_EXCL']='/CN='
+            result=subprocess.run([BASH,'-c',script,'tls-test',folder,str(HERE/'deploy-tls.sh')],
+                                  text=True,capture_output=True,env=env)
+            self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
+            self.assertIn('Real OpenSSL chain/unique extensions/SAN/cache/CA-key-retention checks passed',result.stdout)
+
     def test_cms_recipient_roundtrip_keeps_plaintext_out_of_ciphertext(self):
         openssl=shutil.which('openssl')
         if not openssl and os.name=='nt':
