@@ -1,5 +1,7 @@
 """Local synthetic checks only: no SSH connection or real server/secret access."""
 import os
+import io
+import contextlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +19,39 @@ if not BASH and os.name == "nt":
 
 @unittest.skipUnless(BASH, "Bash required for shell/awk checks")
 class InspectionTests(unittest.TestCase):
+    def test_firewall_parser_reports_only_target_semantics_without_addresses_or_comments(self):
+        source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
+        parser=source.split("firewall_parser='",1)[1].split("'\nfor binary in iptables",1)[0]
+        fixture='''-P INPUT DROP
+-A INPUT -s 203.0.113.99/32 -p tcp --dport 443 -m comment --comment "PRIVATE_COMMENT -j DROP" -j ACCEPT
+-A INPUT -p tcp --dport 22 -j ACCEPT
+-A INPUT -p udp --dport 443 -j DROP
+-A INPUT -p tcp -m multiport --dports 80,443 -j DROP
+'''
+        import sys
+        from unittest import mock
+        output=io.StringIO()
+        with mock.patch.object(sys,'argv',['probe','iptables','INPUT']),mock.patch.object(sys,'stdin',io.StringIO(fixture)),contextlib.redirect_stdout(output):
+            exec(compile(parser,'synthetic-firewall-parser','exec'),{})
+        summary=output.getvalue()
+        self.assertIn('policy=DROP',summary)
+        self.assertIn('tcp_dest_ports=443 action=ACCEPT source_scoped=True',summary)
+        self.assertIn('tcp_dest_ports=80,443 action=DROP',summary)
+        self.assertNotIn('203.0.113.99',summary)
+        self.assertNotIn('PRIVATE_COMMENT',summary)
+        self.assertNotIn('tcp_dest_ports=22',summary)
+
+    def test_imds_probe_has_only_role_list_endpoint_and_never_prints_token_or_body(self):
+        source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
+        probe=source.split("timeout 7s python3 -c '",1)[1].split("' 2>/dev/null; then",1)[0]
+        compile(probe,'synthetic-imds-probe','exec')
+        self.assertIn('/latest/meta-data/ram/security-credentials/",headers=headers',probe)
+        for line in probe.splitlines():
+            if 'print(' in line:
+                self.assertNotIn('token',line)
+                self.assertNotIn('body',line)
+        self.assertNotIn('security-credentials/ROLE',probe)
+
     def test_certificate_diagnostics_use_only_four_public_pems_and_real_verify(self):
         source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
         block=source.split("section 'Monica public certificate facts only'",1)[1].split("section 'Monica bounded read-only diagnostics'",1)[0]

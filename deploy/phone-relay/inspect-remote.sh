@@ -135,6 +135,101 @@ if command -v docker >/dev/null 2>&1; then
 fi
 version docker-compose
 
+section 'Read-only inbound HTTPS firewall diagnosis'
+if command -v firewall-cmd >/dev/null 2>&1; then
+    firewall_state=$(timeout 3s firewall-cmd --state 2>/dev/null || true)
+    printf 'firewalld_running=%s\n' "$([[ $firewall_state == running ]] && printf True || printf False)"
+    default_zone=$(timeout 3s firewall-cmd --get-default-zone 2>/dev/null || true)
+    active_zones=$(timeout 3s firewall-cmd --get-active-zones 2>/dev/null | awk '/^[^[:space:]]/{print $1}' || true)
+    while IFS= read -r zone; do
+        [[ $zone =~ ^[a-zA-Z0-9_.-]+$ ]] || continue
+        https=$(timeout 3s firewall-cmd --zone "$zone" --query-service=https 2>/dev/null || true)
+        tcp443=$(timeout 3s firewall-cmd --zone "$zone" --query-port=443/tcp 2>/dev/null || true)
+        printf 'firewalld_zone: name=%s default=%s https_service_allowed=%s tcp443_allowed=%s\n' "$zone" \
+            "$([[ $zone == "$default_zone" ]] && printf True || printf False)" \
+            "$([[ $https == yes ]] && printf True || printf False)" \
+            "$([[ $tcp443 == yes ]] && printf True || printf False)"
+    done < <(printf '%s\n%s\n' "$default_zone" "$active_zones" | sort -u)
+else
+    printf '%s\n' 'firewalld_installed=False'
+fi
+
+# Parse rules in memory, never print full rules, address values or comments.
+firewall_parser='import shlex,sys
+family,chain=sys.argv[1:3]
+for raw in sys.stdin:
+    try:fields=shlex.split(raw)
+    except ValueError:continue
+    if len(fields)<2:continue
+    if fields[0]=="-P" and fields[2] in ("ACCEPT","DROP"):
+        print("firewall_policy: family="+family+" chain="+chain+" policy="+fields[2]);continue
+    if fields[0]!="-A":continue
+    def option(*names):
+        for i,field in enumerate(fields[:-1]):
+            if field in names:return fields[i+1]
+        return None
+    protocol=option("-p","--protocol")
+    if protocol not in (None,"tcp","all","6"):continue
+    action=option("-j","--jump")
+    if action not in ("ACCEPT","DROP","REJECT","RETURN","DOCKER-USER","DOCKER","DOCKER-FORWARD"):continue
+    ports=option("--dport","--destination-port","--dports","--destination-ports")
+    def selected(port):
+        if ports is None:return True
+        for item in ports.split(","):
+            try:
+                if ":" in item:
+                    low,high=item.split(":",1)
+                    if int(low or 0)<=port<=int(high or 65535):return True
+                elif int(item)==port:return True
+            except ValueError:pass
+        return False
+    matches=[str(port) for port in (80,443) if selected(port)]
+    if not matches:continue
+    source=option("-s","--source") is not None
+    destination=option("-d","--destination") is not None
+    interface=option("-i","-o","--in-interface","--out-interface") is not None
+    print("firewall_rule_summary: family={0} chain={1} tcp_dest_ports={2} action={3} source_scoped={4} destination_scoped={5} interface_scoped={6} additional_conditions_possible=True".format(family,chain,",".join(matches),action,source,destination,interface))'
+for binary in iptables ip6tables; do
+    if command -v "$binary" >/dev/null 2>&1; then
+        for chain in INPUT FORWARD DOCKER-USER; do
+            timeout 4s "$binary" -w 2 -S "$chain" 2>/dev/null | python3 -c "$firewall_parser" "$binary" "$chain"
+            table_status=${PIPESTATUS[0]}
+            [[ $table_status == 0 ]] || printf 'firewall_chain_available: family=%s chain=%s available=False\n' "$binary" "$chain"
+        done
+    else
+        printf 'firewall_tool: name=%s installed=False\n' "$binary"
+    fi
+done
+
+section 'Aliyun CLI availability and metadata role presence only'
+if command -v aliyun >/dev/null 2>&1; then
+    aliyun_version=$(timeout 3s aliyun version 2>/dev/null | head -n 1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+    printf 'aliyun_cli_installed=True version_available=%s\n' "$([[ -n $aliyun_version ]] && printf True || printf False)"
+else
+    printf '%s\n' 'aliyun_cli_installed=False version_available=False'
+fi
+# Never request /security-credentials/ROLE, which returns temporary credentials.
+# IMDSv2 token stays only in process memory and is never printed or persisted.
+if ! timeout 7s python3 -c 'import http.client
+try:
+    headers={}
+    connection=http.client.HTTPConnection("100.100.100.200",80,timeout=2)
+    connection.request("PUT","/latest/api/token",headers={"X-aliyun-ecs-metadata-token-ttl-seconds":"60"})
+    response=connection.getresponse();token=response.read(2048)
+    if response.status==200:headers["X-aliyun-ecs-metadata-token"]=token.decode("ascii")
+    connection.close()
+    connection=http.client.HTTPConnection("100.100.100.200",80,timeout=2)
+    connection.request("GET","/latest/meta-data/ram/security-credentials/",headers=headers)
+    response=connection.getresponse();body=response.read(4096)
+    query_ok=response.status in (200,404)
+    present=response.status==200 and bool(body.strip())
+    connection.close()
+    print("imds_role_query_ok="+str(query_ok)+" attached_ram_role_present="+str(present))
+except Exception as error:
+    print("imds_role_query_ok=False attached_ram_role_present=False error_class="+type(error).__name__)' 2>/dev/null; then
+    printf '%s\n' 'imds_role_query_ok=False attached_ram_role_present=False error_class=ProbeProcessUnavailableOrTimedOut'
+fi
+
 section 'Monica public certificate facts only'
 certificate_root=/opt/monica-relay/private
 if command -v openssl >/dev/null 2>&1; then
