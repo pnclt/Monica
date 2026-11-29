@@ -53,6 +53,18 @@ if [[ $operation == deploy ]]; then
     docker pull python:3.12-slim-bookworm
     docker pull postgres:17-bookworm
     docker build --pull=false -t "monica-relay:$GITHUB_SHA" -f "$context/deploy/phone-relay/Dockerfile" "$context"
+    # Keep the image default USER=10001:10001. Fail before image transfer if
+    # restrictive staging permissions prevent code/contract/schema reads.
+    docker run --rm --pull=never --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges:true --entrypoint python "monica-relay:$GITHUB_SHA" -c '
+import pathlib
+import monica_relay
+import monica_relay.db
+import monica_relay.app
+from monica_relay.core import COMMAND_SCHEMA
+assert COMMAND_SCHEMA
+assert pathlib.Path(monica_relay.db.__file__).with_name("schema.sql").read_text()
+print("Non-root image module/contract/SQL preflight passed")'
     python3 - "$private/runner-images.json" "$GITHUB_SHA" <<'PY'
 import json,subprocess,sys
 evidence=[]

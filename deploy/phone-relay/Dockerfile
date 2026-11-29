@@ -6,6 +6,9 @@ COPY services/phone-relay/requirements.lock /tmp/requirements.lock
 RUN python -m pip install --no-cache-dir -r /tmp/requirements.lock && rm /tmp/requirements.lock
 COPY contracts/phone-executor/v1 /app/contracts/phone-executor/v1
 COPY services/phone-relay/monica_relay /app/services/phone-relay/monica_relay
+# Runner staging uses umask 077. Only public code/contracts live in /app;
+# preserve root ownership while allowing the runtime UID to read/traverse.
+RUN chmod -R a+rX /app
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "monica_relay", "--config", "/run/monica/config.json"]
 CMD ["serve", "--host", "0.0.0.0", "--port", "8780"]

@@ -20,6 +20,17 @@ BASH=shutil.which('bash') or (str(Path('C:/Program Files/Git/bin/bash.exe')) if 
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_nonroot_image_permissions_and_preflight_before_transfer(self):
+        dockerfile=(HERE/'Dockerfile').read_text()
+        runner=(HERE/'deploy.sh').read_text()
+        self.assertLess(dockerfile.index('RUN chmod -R a+rX /app'),dockerfile.index('USER 10001:10001'))
+        self.assertNotIn('chmod -R 777',dockerfile)
+        self.assertLess(runner.index('Non-root image module/contract/SQL preflight passed'),runner.index('docker save '))
+        self.assertIn('--network none --read-only --cap-drop ALL',runner)
+        self.assertIn('import monica_relay.db',runner)
+        self.assertIn('import monica_relay.app',runner)
+        self.assertIn('with_name("schema.sql").read_text()',runner)
+
     def test_server_never_pulls_or_builds_and_runner_preserves_digest_evidence(self):
         remote=(HERE/'deploy-remote.sh').read_text()
         runner=(HERE/'deploy.sh').read_text()
