@@ -1,0 +1,62 @@
+name: Deploy Monica Relay to ECS
+
+on:
+  push:
+    branches: [codex/phone-executor-relay]
+    paths:
+      - .github/workflows/monica-ecs-deploy.yml
+      - deploy/phone-relay/deploy*
+      - deploy/phone-relay/Dockerfile
+      - services/phone-relay/monica_relay/**
+      - services/phone-relay/requirements.lock
+      - contracts/phone-executor/v1/**
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Deploy service or refresh five-minute enrollment only
+        type: choice
+        options: [deploy, bootstrap]
+        default: deploy
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monica-ecs-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out reviewed deployment source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Deploy or refresh enrollment over native SSH
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_KNOWN_HOSTS: ${{ secrets.SERVER_KNOWN_HOSTS || vars.SERVER_KNOWN_HOSTS }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+          SERVER_PORT: ${{ vars.SERVER_PORT }}
+          MONICA_PUBLIC_HOST: ${{ vars.MONICA_PUBLIC_HOST }}
+          MONICA_BOOTSTRAP_RECIPIENT: ${{ vars.MONICA_BOOTSTRAP_RECIPIENT }}
+          DEPLOY_OPERATION: ${{ inputs.operation }}
+        run: bash deploy/phone-relay/deploy.sh
+      - name: Return encrypted bootstrap and public development CA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: monica-ecs-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/ecs-relay-delivery/bootstrap.enc
+            artifacts/ecs-relay-delivery/edge-ca.pem
+            artifacts/ecs-relay-delivery/deployment.json
+            artifacts/ecs-relay-delivery/image-versions.txt
+            artifacts/ecs-relay-delivery/ssh-known-hosts.enc
+          if-no-files-found: error
+          retention-days: 1

@@ -26,7 +26,8 @@ KNOWN_ERRORS = frozenset(('unauthenticated','forbidden','device_offline','lease_
     'stale_fence','policy_changed','expired','clock_skew','frame_stale','page_changed',
     'wrong_foreground','permission_required','screen_locked','existing_draft','unsupported',
     'effect_unknown','conflict','invalid_request','not_found','invalid_command','invalid_grant',
-    'invalid_token','rate_limited','http_error'))
+    'invalid_token','rate_limited','http_error','command_conflict','invalid_cursor',
+    'tls_required','storage_unavailable','internal_error'))
 UUID_RE = re.compile(r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$')
 ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$')
 PACKAGE_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$')

@@ -109,6 +109,7 @@ class HttpContractTests(unittest.TestCase):
     def setUp(self):
         self.calls=[];self.fail_post=False;self.redirect=False;self.bad_device=False
         self.grant=lease();self.polls=0;self.pending_forever=False;self.blocked=False
+        self.post_error=None
         owner=self
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*args):pass
@@ -132,6 +133,10 @@ class HttpContractTests(unittest.TestCase):
             def do_POST(self):
                 body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 owner.calls.append(('POST',self.path,body))
+                if owner.post_error:
+                    status,code=owner.post_error
+                    self.reply(status,{'error':{'code':code,'message':'sensitive fake-test-token response details','retryable':False},
+                                       'debug':'private internal response'});return
                 if owner.fail_post:
                     self.reply(500,{'error':{'code':'effect_unknown','message':'hidden'}});return
                 if '/leases' in self.path:
@@ -169,6 +174,19 @@ class HttpContractTests(unittest.TestCase):
         self.assertEqual(error.code,'effect_unknown');self.assertTrue(error.uncertain)
         self.assertEqual(error.command_id,command['command_id'])
         self.assertEqual([c[0] for c in self.calls],['GET','POST'])
+
+    def test_http_409_preserves_command_conflict_but_unknown_code_stays_generic(self):
+        for server_code,expected in [('command_conflict','command_conflict'),('unrecognized_private_detail','http_error')]:
+            with self.subTest(server_code=server_code):
+                self.calls[:]=[];self.post_error=(409,server_code)
+                command=phone.build_command('pixel6',self.grant,'capture')
+                with self.assertRaises(phone.RelayError) as context:self.client.submit(command)
+                error=context.exception;serialized=json.dumps(error.as_dict())
+                self.assertEqual(error.code,expected);self.assertEqual(error.status,409)
+                self.assertFalse(error.uncertain);self.assertEqual(error.command_id,command['command_id'])
+                self.assertEqual([c[0] for c in self.calls],['GET','POST'])
+                for private in ('sensitive','fake-test-token','private internal response','unrecognized_private_detail'):
+                    self.assertNotIn(private,serialized)
 
     def test_redirect_does_not_forward_authorization(self):
         self.redirect=True

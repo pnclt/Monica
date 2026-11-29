@@ -1,0 +1,105 @@
+# ECS Relay deployment
+
+This reviewed installation targets the inspected ECS, not a generic server:
+Alibaba Cloud Linux 3, Docker 26, existing `badminton-web` Nginx 1.28 container,
+and its existing directory mounts. Host Python 3.6 only generates configuration;
+the Relay runs in Python 3.12. No Compose plugin, host PostgreSQL or host Nginx is
+required or installed. The existing application containers/MongoDB are never
+recreated, restarted, queried or modified. Only the proxy gets a config test and
+graceful reload, plus an additional isolated network connection.
+
+## Trigger and secrets
+
+`.github/workflows/monica-ecs-deploy.yml` runs on the listed branch/path pushes,
+or `workflow_dispatch` when GitHub permits dispatch for the published workflow.
+Review before pushing: this workflow performs a deployment. `deploy-request.json`
+selects `deploy` or `bootstrap` for a push; changing its public `request_id` creates
+a new request without changing service code. For ordinary source deployment the
+operation should remain `deploy`; `bootstrap` only refreshes five-minute pairing.
+
+Required repository secrets are `SERVER_HOST` and `SERVER_SSH_KEY`. Optional
+variables are `SERVER_USER` (root), `SERVER_PORT` (22), `MONICA_PUBLIC_HOST` (host
+parsed from SERVER_HOST) and `SERVER_KNOWN_HOSTS` (or the same-named secret).
+The existing `MONICA_BOOTSTRAP_RECIPIENT` variable must be a valid public X509
+RSA encryption certificate. Private recipient/SSH/CA keys are never uploaded.
+SSH uses strict pinned known_hosts when configured; without it the first contact
+uses accept-new. The observed known_hosts is returned only as CMS ciphertext so
+the owner can independently verify and pin it for later runs.
+
+## Isolation and TLS
+
+- `monica-pg`: PostgreSQL 17, named persistent `monica-relay-pg17` volume, internal
+  `monica-relay-db` network; no published database port.
+- Separate random file-based PostgreSQL admin/application passwords. The admin
+  role is `monica_admin`; Relay uses `monica LOGIN NOSUPERUSER NOCREATEDB
+  NOCREATEROLE NOREPLICATION`, owner of `monica_relay`. SQL/password diagnostics
+  are suppressed and passwords never enter command arguments or Docker Env.
+  A real authenticated query verifies the application role before migration.
+  Existing volume passwords are never reset; missing original files fail closed.
+- Relay: non-root UID/GID 10001, read-only rootfs, dropped capabilities, bounded
+  tmpfs and artifact bind directory; 384 MiB memory limit, as for PostgreSQL.
+  PostgreSQL shared_buffers=64MB, max_connections=30, work_mem=2MB.
+- Native Relay TLS listens on container 0.0.0.0:8780, publishes **only** host
+  127.0.0.1:8780. Relay and existing proxy alone join `monica-relay-edge`.
+  The proxy validates a separate internal CA and `monica-relay` SAN over HTTPS.
+  `--behind-tls-proxy` and untrusted forwarded scheme headers are not used.
+- New `sites-enabled/monica-edge.conf` provides HTTPS 443 solely for `/monica/`,
+  stripping that prefix and supporting WebSocket Upgrade. Other paths are 404.
+  Existing port 80/business routes remain. One marked include is appended to
+  `badminton-routes.conf` to reject HTTP `/monica` and `/monica/` with 404, so
+  plaintext credentials cannot be forwarded into the other application.
+
+With no supplied public domain/certificate, this creates a **development private
+CA**, not a publicly trusted certificate. CAs last 3650 days, leaf certificates
+397 days; existing CAs persist across redeployment. Actual expiration and resolved
+Python/PostgreSQL image digests appear in delivery metadata. Trust edge-ca.pem
+explicitly with normal hostname/SAN verification in the phone and Skill. Later
+public TLS/domain changes require an explicit reviewed configuration update.
+Image tags select the current Python 3.12/PostgreSQL 17 patch series; actual image
+digests are recorded, while Python dependencies are exactly locked in source.
+
+## Files, rollback and enrollment
+
+Private state/backups/source releases/deliveries live under root-only
+`/opt/monica-relay`. The curated archive includes only named service code,
+contract and deployment files from the clean Actions checkout. Local artifacts,
+development databases, TLS material, venvs and `.git` are excluded.
+
+Before edge changes, scripts preserve every affected file with its attributes,
+including the certificate **and** private key. An unsuccessful operation restores
+the prior Relay container first, then original edge files and proxy DNS/reload.
+Only an edge network connection newly added by that run is disconnected. Initial
+failure removes the newly generated cert pair/directory so a retry is possible.
+PostgreSQL data/private files remain; there is no database rollback, volume
+deletion or destructive migration. Initial schema migration is idempotent; this
+is not a general production schema-upgrade manager. The existing proxy is never
+restarted. Nginx errors are sanitized; inspect privately if config testing fails.
+
+TLS health checks run before enrollment, and poll briefly after graceful reload.
+First installation then creates a pairing code at the **end** of deployment.
+Ordinary updates preserve enrollment. Explicit `bootstrap` mints a new Agent
+principal and five-minute pairing code; old Agent grants are not silently
+revoked. The owner should explicitly revoke superseded principals using the
+documented server CLI after safely switching clients.
+
+Actions returns only `edge-ca.pem`, public deployment/image metadata,
+`ssh-known-hosts.enc` and optional `bootstrap.enc`. The latter is OpenSSL CMS
+AES256/DER encrypted to the configured recipient. No bootstrap plaintext or
+private keys enter the artifact/log. Retention is one day. Owner decryption:
+
+```text
+openssl cms -decrypt -binary -inform DER -in bootstrap.enc -inkey OWNER_PRIVATE_KEY -out PRIVATE_BOOTSTRAP_JSON
+```
+
+If pairing expired while preparing the phone, set request operation to
+`bootstrap`, change request_id, review and push that request. It does not rebuild
+images, touch Nginx, or rotate the existing phone identity until a new code is
+actually claimed. Phone UI pairing, real HTTPS/WSS/native action tests and a
+separate persistent Agent worker remain distinct acceptance steps. A deployed
+Relay alone does not run an unattended Agent or scheduling system.
+
+Local synthetic checks (no actual deployment/SSH/credentials):
+
+```text
+python deploy/phone-relay/deploy-test.py
+```

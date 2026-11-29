@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Actions runner transport. Public recipient certificate goes up; only encrypted
+# bootstrap/public CA/metadata come down. SSH key never enters a tar/archive.
+set +x
+set -euo pipefail
+umask 077
+fail() { printf 'Deployment transport error: %s\n' "$1" >&2; exit 1; }
+[[ -n ${SERVER_HOST:-} && -n ${SERVER_SSH_KEY:-} && -n ${MONICA_BOOTSTRAP_RECIPIENT:-} ]] || fail 'Server/SSH key/bootstrap recipient must be configured'
+host=$SERVER_HOST; user=${SERVER_USER:-root}; port=${SERVER_PORT:-22}
+if [[ $host == *@* ]]; then user=${host%%@*}; host=${host#*@}; fi
+[[ $user =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*\$?$ ]] || fail 'Invalid SSH user'
+if [[ $host == \[*\] ]]; then host=${host:1:-1}; fi
+[[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ]] || fail 'Invalid host'
+[[ $port =~ ^[0-9]{1,5}$ ]] && ((10#$port>=1 && 10#$port<=65535)) || fail 'Invalid port'
+port=$((10#$port))
+private=$(mktemp -d "${RUNNER_TEMP:-/tmp}/monica-deploy.XXXXXXXX")
+cleanup() { rm -rf -- "$private"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf '%s\n' "$SERVER_SSH_KEY" | tr -d '\r' > "$private/key"; chmod 600 "$private/key"
+ssh-keygen -y -P '' -f "$private/key" >/dev/null 2>&1 || fail 'SSH key invalid or passphrase-protected'
+: > "$private/known_hosts"; strict=accept-new
+if [[ -n ${SERVER_KNOWN_HOSTS:-} ]]; then printf '%s\n' "$SERVER_KNOWN_HOSTS" > "$private/known_hosts"; strict=yes; fi
+chmod 600 "$private/known_hosts"
+printf '%s\n' "$MONICA_BOOTSTRAP_RECIPIENT" > "$private/bootstrap-recipient.pem"
+openssl x509 -in "$private/bootstrap-recipient.pem" -noout >/dev/null 2>&1 || fail 'Invalid recipient X509 certificate'
+export MONICA_DEPLOY_HOST=${MONICA_PUBLIC_HOST:-$host}
+export MONICA_DEPLOY_OPERATION=${DEPLOY_OPERATION:-}
+python3 - "$private/deploy-input.json" <<'PY'
+import importlib.util,json,os,pathlib,sys
+spec=importlib.util.spec_from_file_location('configure','deploy/phone-relay/deploy-configure.py')
+module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+request=json.loads(pathlib.Path('deploy/phone-relay/deploy-request.json').read_text())
+value={'operation':os.environ.get('MONICA_DEPLOY_OPERATION') or request['operation'],
+       'public_host':os.environ['MONICA_DEPLOY_HOST'],'commit':os.environ['GITHUB_SHA'],
+       'run_id':os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']}
+module.validate_input(value)
+pathlib.Path(sys.argv[1]).write_text(json.dumps(value))
+PY
+run_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+[[ $run_id =~ ^[0-9]+-[0-9]+$ ]] || fail 'Invalid Actions run identity'
+# Explicitly curated context from a clean Actions checkout. No .git, artifacts,
+# private local config, keys, caches or development dependencies are included.
+tar -czf "$private/payload.tar.gz" \
+    --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' --exclude='build' \
+    services/phone-relay/monica_relay services/phone-relay/requirements.lock \
+    contracts/phone-executor/v1 deploy/phone-relay \
+    -C "$private" deploy-input.json bootstrap-recipient.pem
+unset SERVER_SSH_KEY SERVER_KNOWN_HOSTS SERVER_HOST SERVER_USER SERVER_PORT MONICA_BOOTSTRAP_RECIPIENT
+ssh_args=(-F /dev/null -T -p "$port" -l "$user" -i "$private/key" \
+    -o BatchMode=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
+    -o PreferredAuthentications=publickey -o IdentitiesOnly=yes -o IdentityAgent=none \
+    -o UserKnownHostsFile="$private/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+    -o StrictHostKeyChecking="$strict" -o ConnectTimeout=20 -o ConnectionAttempts=1 \
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o LogLevel=ERROR)
+printf 'SSH host-key verification mode: %s\n' "$strict"
+ssh "${ssh_args[@]}" -- "$host" 'set -eu; umask 077; stage=$(mktemp -d /tmp/monica-deploy.XXXXXXXX); trap '\''rm -rf -- "$stage"'\'' EXIT; tar -xzf - -C "$stage"; bash "$stage/deploy/phone-relay/deploy-remote.sh" "$stage"' < "$private/payload.tar.gz"
+out=${GITHUB_WORKSPACE:-$PWD}/artifacts/ecs-relay-delivery
+mkdir -p "$out"
+# This static archive contains only the four allowlisted delivery filenames.
+# bootstrap.enc is optional on ordinary updates; never glob the private state.
+ssh "${ssh_args[@]}" -- "$host" "cd /opt/monica-relay/deliveries/$run_id && tar -czf - edge-ca.pem deployment.json image-versions.txt \$(test ! -f bootstrap.enc || printf bootstrap.enc)" > "$private/delivery.tar.gz"
+tar -xzf "$private/delivery.tar.gz" -C "$out" --no-same-owner
+openssl cms -encrypt -binary -aes256 -outform DER -in "$private/known_hosts" \
+    -out "$out/ssh-known-hosts.enc" "$private/bootstrap-recipient.pem" 2>/dev/null
+printf '%s\n' 'Retrieved public CA/metadata and optional encrypted bootstrap; no SSH or CA private key transferred.'
