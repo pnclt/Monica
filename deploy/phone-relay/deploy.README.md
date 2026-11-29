@@ -51,6 +51,13 @@ the owner can independently verify and pin it for later runs.
   Relay and existing proxy alone join `monica-relay-edge`.
   The proxy validates a separate internal CA and `monica-relay` SAN over HTTPS.
   `--behind-tls-proxy` and untrusted forwarded scheme headers are not used.
+  Nginx 1.28 uses a shared-zone upstream with Docker DNS `127.0.0.11` and
+  `server ... resolve`; Relay absence/DNS changes do not prevent the shared
+  business proxy from starting. Only Monica requests become unavailable, and
+  updated addresses are followed dynamically. The upstream group retains a
+  trailing-slash proxy URI for prefix stripping and explicit TLS name
+  `monica-relay`. This uses the open-source functionality available since 1.27.3,
+  as documented in the [official upstream server reference](https://nginx.org/en/docs/http/ngx_http_upstream_module.html#server).
 - New `sites-enabled/monica-edge.conf` provides HTTPS 443 solely for `/monica/`,
   stripping that prefix and supporting WebSocket Upgrade. Other paths are 404.
   Existing port 80/business routes remain. One marked include is appended to
@@ -97,7 +104,12 @@ Native TLS is checked as container UID 10001 through 127.0.0.1 with the owner CA
 and a three-second request/six-second process bound. Internal Docker networks do
 not rely on host-published port reachability. Public-edge curl checks retain SAN/
 CA verification with connect-timeout=2 seconds and max-time=5 seconds. Errors
-print only exception classes and limited container state, never container logs.
+print exception classes/errno and limited container state; certificate verification
+errors add verify_code and a sanitized, 200-character verify_message. Native
+health uses direct http.client.HTTPSConnection, and fixed local curl probes use
+`--noproxy '*'`. Proxy environment presence is a boolean; actual values are never
+logged. Edge failure diagnostics include bounded curl error/HTTP code/SSL result
+for the fixed unauthenticated health endpoint, never response bodies or logs.
 First installation then creates a pairing code at the **end** of deployment.
 Ordinary updates preserve enrollment. Explicit `bootstrap` mints a new Agent
 principal and five-minute pairing code; old Agent grants are not silently

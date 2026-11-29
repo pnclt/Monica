@@ -195,17 +195,27 @@ print("Application PostgreSQL role verified: non-superuser, no role/database cre
     # Both Relay networks are internal; host-published ports are not a valid
     # reachability check. Probe real TLS within the default non-root container,
     # preserving owner-CA and 127.0.0.1 SAN validation with hard time bounds.
-    native_probe='import json,os,ssl,sys,urllib.request
+    native_probe='import http.client,json,os,ssl,sys
+print("Relay proxy_env_present="+str(any(value and name.lower() in ("http_proxy","https_proxy","all_proxy") for name,value in os.environ.items())))
+connection=None
 try:
     if os.geteuid()!=10001:raise RuntimeError()
     context=ssl.create_default_context(cafile="/run/monica/upstream-ca.pem")
-    with urllib.request.urlopen("https://127.0.0.1:8780/health",context=context,timeout=3) as response:
-        value=json.loads(response.read(16385))
-        if response.getcode()!=200 or value.get("protocol")!="monica.executor.v1" or value.get("status")!="ok":raise ValueError()
+    connection=http.client.HTTPSConnection("127.0.0.1",8780,context=context,timeout=3)
+    connection.request("GET","/health",headers={"Accept":"application/json"})
+    response=connection.getresponse()
+    value=json.loads(response.read(16385))
+    if response.status!=200 or value.get("protocol")!="monica.executor.v1" or value.get("status")!="ok":raise ValueError()
     print("Relay non-root native TLS health verified")
 except Exception as error:
-    print("Relay native TLS probe error_class="+type(error).__name__)
-    sys.exit(1)'
+    number=getattr(error,"errno",None)
+    print("Relay native TLS probe error_class="+type(error).__name__+" errno="+str(number if isinstance(number,int) else None))
+    if isinstance(error,ssl.SSLCertVerificationError):
+        message="".join(char if 32<=ord(char)<127 else "?" for char in str(getattr(error,"verify_message",""))[:200])
+        print("Relay TLS verify_code="+str(getattr(error,"verify_code",None))+" verify_message="+message)
+    sys.exit(1)
+finally:
+    if connection is not None:connection.close()'
     native_ready=0
     for attempt in $(seq 1 10); do
         if timeout 6s docker exec monica-relay python -c "$native_probe" 2>/dev/null; then native_ready=1; break; fi
@@ -241,7 +251,7 @@ HTTP
 location = /monica { return 308 /monica/; }
 location ^~ /monica/ {
     client_max_body_size 16m;
-    proxy_pass https://monica-relay:8780/;
+    proxy_pass https://monica_relay_backend/;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header Upgrade $http_upgrade;
@@ -262,6 +272,11 @@ ROUTES
     cat > "$sites/monica-edge.conf" <<EDGE
 # Monica-owned; existing port 80/business virtual server remains in place.
 map \$http_upgrade \$monica_connection_upgrade { default upgrade; '' close; }
+upstream monica_relay_backend {
+    zone monica_relay_backend 64k;
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    server monica-relay:8780 resolve;
+}
 server {
     listen 443 ssl;
     server_name $public_host;
@@ -281,11 +296,18 @@ EDGE
     docker exec "$web" nginx -s reload >/dev/null 2>&1 || fail 'Nginx reload failed; restoring backup'
     # Resolve locally while retaining the configured host for SAN verification.
     for attempt in $(seq 1 5); do
-        if curl --connect-timeout 2 --max-time 5 -fsS --cacert "$root/private/edge-ca.pem" --resolve "$curl_resolve" "$base_url/health" >/dev/null 2>&1; then break; fi
+        if curl --noproxy '*' --connect-timeout 2 --max-time 5 -fsS --cacert "$root/private/edge-ca.pem" --resolve "$curl_resolve" "$base_url/health" >/dev/null 2>&1; then break; fi
         sleep 1
     done
-    curl --connect-timeout 2 --max-time 5 -fsS --cacert "$root/private/edge-ca.pem" --resolve "$curl_resolve" "$base_url/health" >/dev/null 2>&1 || fail 'Edge HTTPS health check failed; restoring backup'
-    http_status=$(curl --connect-timeout 2 --max-time 5 -s -o /dev/null -w '%{http_code}' -H "Host: $public_host" http://127.0.0.1/monica/health)
+    if ! edge_result=$(curl --noproxy '*' --connect-timeout 2 --max-time 5 -fsS -o /dev/null \
+        --write-out 'http_code=%{http_code} ssl_verify_result=%{ssl_verify_result}' \
+        --cacert "$root/private/edge-ca.pem" --resolve "$curl_resolve" "$base_url/health" 2>&1); then
+        # Fixed local health URL, no authentication/query/body. Limit diagnostic
+        # text and never print a response body or proxy environment values.
+        printf 'Edge health diagnostic: %.600s\n' "$edge_result"
+        fail 'Edge HTTPS health check failed; restoring backup'
+    fi
+    http_status=$(curl --noproxy '*' --connect-timeout 2 --max-time 5 -s -o /dev/null -w '%{http_code}' -H "Host: $public_host" http://127.0.0.1/monica/health)
     [[ $http_status == 404 ]] || fail 'Plain HTTP /monica guard failed; restoring backup'
 elif [[ $operation == bootstrap ]]; then
     [[ -f $root/private/installed ]] && managed monica-relay || fail 'Deploy Relay before refreshing enrollment'

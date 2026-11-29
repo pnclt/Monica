@@ -1,5 +1,6 @@
 """Synthetic validation/rollback checks only; never connect to Docker or ECS."""
 import importlib.util
+import contextlib
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import subprocess
 import tempfile
 import tarfile
 import unittest
+from unittest import mock
 
 HERE=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('configure',HERE/'deploy-configure.py')
@@ -20,6 +22,19 @@ BASH=shutil.which('bash') or (str(Path('C:/Program Files/Git/bin/bash.exe')) if 
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_nginx_dynamic_upstream_keeps_business_start_independent_of_relay_dns(self):
+        remote=(HERE/'deploy-remote.sh').read_text()
+        edge=remote.split('cat > "$sites/monica-edge.conf" <<EDGE',1)[1].split('\nEDGE',1)[0]
+        self.assertIn('upstream monica_relay_backend {',edge)
+        self.assertIn('zone monica_relay_backend 64k;',edge)
+        self.assertIn('resolver 127.0.0.11 valid=10s ipv6=off;',edge)
+        self.assertIn('server monica-relay:8780 resolve;',edge)
+        self.assertLess(edge.index('upstream monica_relay_backend'),edge.index('\nserver {'))
+        self.assertIn('proxy_pass https://monica_relay_backend/;',remote)
+        self.assertNotIn('proxy_pass https://monica-relay:8780/;',remote)
+        self.assertIn('proxy_ssl_name monica-relay;',remote)
+        self.assertIn('proxy_ssl_verify on;',remote)
+
     def test_native_tls_probe_is_nonroot_bounded_and_does_not_publish_host_port(self):
         remote=(HERE/'deploy-remote.sh').read_text()
         self.assertNotIn('-p 127.0.0.1:8780:8780',remote)
@@ -31,9 +46,34 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn('timeout=3',probe)
         self.assertIn('type(error).__name__',probe)
         self.assertNotIn('str(error)',probe)
+        self.assertIn('http.client.HTTPSConnection("127.0.0.1",8780',probe)
+        self.assertNotIn('urllib.request',probe)
+        self.assertIn('verify_message',probe)
+        self.assertIn('[:200]',probe)
         for line in remote.splitlines():
             if 'if curl ' in line or line.lstrip().startswith('curl ') or '$(curl ' in line:
                 self.assertIn('--connect-timeout 2 --max-time 5',line)
+                self.assertIn("--noproxy '*'",line)
+
+    def test_native_probe_connects_directly_and_never_prints_proxy_value_or_body(self):
+        remote=(HERE/'deploy-remote.sh').read_text()
+        probe=remote.split("    native_probe='",1)[1].split("'\n    native_ready",1)[0]
+        connection=mock.Mock()
+        connection.getresponse.return_value.status=200
+        connection.getresponse.return_value.read.return_value=b'{"protocol":"monica.executor.v1","status":"ok","extra":"SYNTHETIC_BODY_NOT_LOGGED"}'
+        output=io.StringIO()
+        with mock.patch('http.client.HTTPSConnection',return_value=connection) as factory, \
+             mock.patch('ssl.create_default_context',return_value='SYNTHETIC_CA_CONTEXT'), \
+             mock.patch('os.geteuid',return_value=10001,create=True), \
+             mock.patch.dict(os.environ,{'HTTPS_PROXY':'http://SYNTHETIC_PROXY_NOT_LOGGED:8080'},clear=True), \
+             contextlib.redirect_stdout(output):
+            exec(compile(probe,'synthetic-native-probe','exec'),{})
+        factory.assert_called_once_with('127.0.0.1',8780,context='SYNTHETIC_CA_CONTEXT',timeout=3)
+        connection.request.assert_called_once_with('GET','/health',headers={'Accept':'application/json'})
+        self.assertIn('proxy_env_present=True',output.getvalue())
+        self.assertIn('native TLS health verified',output.getvalue())
+        self.assertNotIn('SYNTHETIC_PROXY_NOT_LOGGED',output.getvalue())
+        self.assertNotIn('SYNTHETIC_BODY_NOT_LOGGED',output.getvalue())
 
     def test_nonroot_image_permissions_and_preflight_before_transfer(self):
         dockerfile=(HERE/'Dockerfile').read_text()
