@@ -1,0 +1,37 @@
+name: Monica ECS read-only inspection
+
+on:
+  push:
+    branches:
+      - codex/phone-executor-relay
+    paths:
+      - .github/workflows/monica-ecs-inspect.yml
+      - deploy/phone-relay/inspect*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monica-ecs-inspect
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Check out inspection scripts
+        # Official actions/checkout v4.2.2; no third-party SSH action.
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Inspect ECS without deployment
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_KNOWN_HOSTS: ${{ secrets.SERVER_KNOWN_HOSTS }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+          SERVER_PORT: ${{ vars.SERVER_PORT }}
+        run: bash deploy/phone-relay/inspect.sh
