@@ -17,6 +17,19 @@ if not BASH and os.name == "nt":
 
 @unittest.skipUnless(BASH, "Bash required for shell/awk checks")
 class InspectionTests(unittest.TestCase):
+    def test_certificate_diagnostics_use_only_four_public_pems_and_real_verify(self):
+        source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
+        block=source.split("section 'Monica public certificate facts only'",1)[1].split("section 'Monica bounded read-only diagnostics'",1)[0]
+        self.assertIn('for certificate in upstream-ca server edge-ca edge-server;',block)
+        self.assertIn('basicConstraints,subjectKeyIdentifier,authorityKeyIdentifier',block)
+        self.assertIn('-verify_ip 127.0.0.1',block)
+        self.assertIn('-purpose sslserver',block)
+        for line in block.splitlines():
+            if not line.lstrip().startswith('#'):
+                self.assertNotIn('-key.pem',line)
+                self.assertNotIn('config.json',line)
+                self.assertNotIn('edge-host',line)
+
     def test_monica_probes_are_bounded_without_private_config_or_error_text(self):
         source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
         probe=source.split("    tls_probe='",1)[1].split("'\n    if ! timeout",1)[0]

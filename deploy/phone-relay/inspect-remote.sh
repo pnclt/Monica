@@ -135,6 +135,39 @@ if command -v docker >/dev/null 2>&1; then
 fi
 version docker-compose
 
+section 'Monica public certificate facts only'
+certificate_root=/opt/monica-relay/private
+if command -v openssl >/dev/null 2>&1; then
+    # Finite public-PEM allowlist: never glob/read a *-key.pem or private config.
+    for certificate in upstream-ca server edge-ca edge-server; do
+        certificate_path="$certificate_root/$certificate.pem"
+        printf 'public_certificate: %s\n' "$certificate"
+        if [[ -r $certificate_path ]]; then
+            printf 'certificate_count: '
+            grep -c '^-----BEGIN CERTIFICATE-----$' "$certificate_path" || true
+            timeout 3s openssl x509 -in "$certificate_path" -noout -subject -issuer -sha256 -fingerprint \
+                -ext basicConstraints,subjectKeyIdentifier,authorityKeyIdentifier 2>/dev/null || \
+                printf '%s\n' 'public_certificate_parse_ok=False'
+        else
+            printf '%s\n' 'public_certificate_available=False'
+        fi
+    done
+    printf '%s\n' 'Public upstream certificate chain/purpose/127.0.0.1 SAN verification:'
+    if timeout 3s openssl verify -CAfile "$certificate_root/upstream-ca.pem" -purpose sslserver \
+        -verify_ip 127.0.0.1 "$certificate_root/server.pem" 2>&1; then
+        printf '%s\n' 'upstream_public_chain_and_ip_ok=True'
+    else
+        printf '%s\n' 'upstream_public_chain_and_ip_ok=False'
+    fi
+    printf '%s\n' 'Public edge certificate chain/purpose verification (host match not asserted):'
+    if timeout 3s openssl verify -CAfile "$certificate_root/edge-ca.pem" -purpose sslserver \
+        "$certificate_root/edge-server.pem" 2>&1; then
+        printf '%s\n' 'edge_public_chain_ok=True'
+    else
+        printf '%s\n' 'edge_public_chain_ok=False'
+    fi
+fi
+
 section 'Monica bounded read-only diagnostics'
 if command -v docker >/dev/null 2>&1; then
     for container in monica-relay monica-pg; do
