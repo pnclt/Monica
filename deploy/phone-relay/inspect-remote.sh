@@ -135,6 +135,73 @@ if command -v docker >/dev/null 2>&1; then
 fi
 version docker-compose
 
+section 'Bounded Monica deployment-stage evidence'
+deployment_stage_probe='import json,os,re
+from pathlib import Path
+def metadata(directory):
+    root=Path(directory)
+    try:
+        with (root/"current-commit").open("r") as stream:value=stream.read(129).strip()
+        valid=bool(re.fullmatch(r"[a-f0-9]{40}",value))
+        print("deployed_current_commit="+value if valid else "deployed_current_commit_valid=False")
+    except Exception:print("deployed_current_commit_available=False")
+    try:
+        with (root/"input.json").open("rb") as stream:raw=stream.read(65537)
+        if len(raw)>65536:raise ValueError()
+        value=json.loads(raw.decode("utf8"))
+        if not isinstance(value,dict):raise ValueError()
+        for key,pattern in (("commit",r"[a-f0-9]{40}"),("run_id",r"[0-9]+-[0-9]+"),("operation",r"deploy|bootstrap")):
+            item=value.get(key)
+            if isinstance(item,str) and re.fullmatch(pattern,item):print("deployment_input_"+key+"="+item)
+            else:print("deployment_input_"+key+"_valid=False")
+    except Exception:print("deployment_input_available=False")
+def docker_binary(executable):
+    if executable.endswith(" (deleted)"):executable=executable[:-10]
+    return os.path.basename(executable)=="docker"
+def is_docker_load(executable,argv):
+    if not docker_binary(executable) or len(argv)<2:return False
+    arguments=list(argv[1:])
+    values=(b"--config",b"--context",b"-c",b"--host",b"-H",b"--log-level",b"-l",b"--tlscacert",b"--tlscert",b"--tlskey")
+    booleans=(b"--debug",b"-D",b"--tls",b"--tlsverify")
+    while arguments and arguments[0].startswith(b"-"):
+        flag=arguments[0].split(b"=",1)[0]
+        if flag in values:
+            count=1 if b"=" in arguments[0] else 2
+            if len(arguments)<count:return False
+            arguments=arguments[count:]
+        elif flag in booleans:arguments=arguments[1:]
+        else:return False
+    return bool(arguments and (arguments[0]==b"load" or arguments[:2]==[b"image",b"load"]))
+def load_count(directory):
+    count=0
+    for process in Path(directory).iterdir():
+        if not process.name.isdigit():continue
+        try:
+            executable=os.readlink(str(process/"exe"))
+            # Only Docker binaries have their command-line bytes read. Never
+            # read environ or print any process argument or other applications.
+            if not docker_binary(executable):continue
+            with (process/"cmdline").open("rb") as stream:raw=stream.read(8193)
+            if len(raw)>8192:continue
+            if is_docker_load(executable,raw.rstrip(b"\0").split(b"\0")):count+=1
+        except (OSError,ValueError):continue
+    return count
+if __name__=="__main__":
+    metadata("/opt/monica-relay/private")
+    try:
+        count=load_count("/proc")
+        print("exact_docker_load_process_present="+str(count>0)+" exact_docker_load_process_count="+str(count))
+    except Exception:print("exact_docker_load_process_query_ok=False")'
+if ! timeout 5s python3 -c "$deployment_stage_probe" 2>/dev/null; then
+    printf '%s\n' 'deployment_stage_probe_ok=False error_class=ProbeProcessUnavailableOrTimedOut'
+fi
+if command -v docker >/dev/null 2>&1; then
+    timeout 4s docker image ls --format '{{.Tag}}' monica-relay 2>/dev/null | python3 -c 'import re,sys
+tags=[line.strip() for line in sys.stdin if re.fullmatch(r"[a-f0-9]{40}",line.strip())]
+for tag in tags[:5]:print("recent_relay_image_commit_tag="+tag)
+print("recent_relay_image_commit_tag_count="+str(len(tags[:5])))' || true
+fi
+
 section 'Read-only inbound HTTPS firewall diagnosis'
 if command -v firewall-cmd >/dev/null 2>&1; then
     firewall_state=$(timeout 3s firewall-cmd --state 2>/dev/null || true)

@@ -19,6 +19,39 @@ if not BASH and os.name == "nt":
 
 @unittest.skipUnless(BASH, "Bash required for shell/awk checks")
 class InspectionTests(unittest.TestCase):
+    def test_deploy_stage_whitelists_metadata_and_exact_docker_load_only(self):
+        import json
+        source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
+        probe=source.split("deployment_stage_probe='",1)[1].split("'\nif ! timeout 5s",1)[0]
+        namespace={'__name__':'synthetic_probe'}
+        exec(compile(probe,'synthetic-deployment-stage','exec'),namespace)
+        identify=namespace['is_docker_load']
+        self.assertTrue(identify('/usr/bin/docker',[b'docker',b'load']))
+        self.assertTrue(identify('/usr/bin/docker',[b'docker',b'--host',b'unix:///test.sock',b'image',b'load']))
+        self.assertFalse(identify('/usr/bin/python3',[b'python3',b'-c',b'docker load']))
+        self.assertFalse(identify('/usr/bin/docker-proxy',[b'docker-proxy',b'load']))
+        self.assertFalse(identify('/usr/bin/docker',[b'docker',b'exec',b'example',b'echo',b'load']))
+        self.assertFalse(identify('/usr/bin/docker',[b'docker',b'logs',b'load']))
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            (root/'current-commit').write_text('a'*40)
+            (root/'input.json').write_text(json.dumps({'commit':'b'*40,'run_id':'123-2','operation':'deploy','secret':'SYNTHETIC_PRIVATE_FIELD','public_host':'198.51.100.99'}))
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output):namespace['metadata'](folder)
+            text=output.getvalue()
+            self.assertIn('deployed_current_commit='+'a'*40,text)
+            self.assertIn('deployment_input_commit='+'b'*40,text)
+            self.assertIn('deployment_input_run_id=123-2',text)
+            self.assertNotIn('SYNTHETIC_PRIVATE_FIELD',text)
+            self.assertNotIn('198.51.100.99',text)
+            (root/'current-commit').write_text('BAD_PRIVATE_COMMIT')
+            (root/'input.json').write_text(json.dumps({'commit':'BAD_PRIVATE_COMMIT','run_id':'PRIVATE_RUN','operation':'PRIVATE_OPERATION'}))
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output):namespace['metadata'](folder)
+            self.assertNotIn('BAD_PRIVATE_COMMIT',output.getvalue())
+            self.assertNotIn('PRIVATE_RUN',output.getvalue())
+            self.assertNotIn('PRIVATE_OPERATION',output.getvalue())
+
     def test_firewall_parser_reports_only_target_semantics_without_addresses_or_comments(self):
         source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
         parser=source.split("firewall_parser='",1)[1].split("'\nfor binary in iptables",1)[0]
