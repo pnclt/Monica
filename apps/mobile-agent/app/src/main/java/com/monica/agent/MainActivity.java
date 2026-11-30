@@ -45,7 +45,7 @@ public final class MainActivity extends Activity {
         body.addView(Ui.text(this,"原生能力回归",21));
         Ui.button(this,body,"连接状态验证四项能力",v->probe(false));
         Ui.button(this,body,"拔线后验证四项能力",v->probe(true));
-        body.addView(Ui.text(this,"手机主动通过TLS连接私有云，不提供入站控制端口；单条操作由已授权外部Agent请求，不调用模型或执行手机任务循环。",14));
+        body.addView(Ui.text(this,"手机主动连接私有云，不提供入站控制端口；单条操作由已授权外部Agent请求，不调用模型或执行手机任务循环。",14));
     }
     private void loadApps() {
         List<String> names=new ArrayList<>();packages.add(getPackageName());names.add("本机能力测试页");packages.add("com.android.settings");names.add("系统设置");

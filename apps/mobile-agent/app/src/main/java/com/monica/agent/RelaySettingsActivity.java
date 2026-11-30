@@ -53,7 +53,7 @@ public final class RelaySettingsActivity extends Activity {
                         try { paired.save(this);if(!RelayStore.get(this).activatePairing(pairingTicket,paired.deviceId))throw new IllegalStateException("配对代次已改变");code.setText("");pair.setEnabled(true);update();Toast.makeText(this,"配对成功，可以启动连接",Toast.LENGTH_LONG).show(); }
                         catch(Exception error) { getSharedPreferences("relay",0).edit().clear().commit();pair.setEnabled(true);status.setText("配对状态保存失败，请重新配对"); }
                     });
-                }catch(Exception e) { handler.post(()->{if(isFinishing()||isDestroyed()||!RelayStore.get(this).pairingCurrent(pairingTicket))return;pair.setEnabled(true);status.setText("配对失败：请检查服务地址、传输配置与配对码。响应丢失时请管理员重新配对；未自动重试。");}); }
+                }catch(Exception e) { handler.post(()->{if(isFinishing()||isDestroyed()||!RelayStore.get(this).pairingCurrent(pairingTicket))return;pair.setEnabled(true);status.setText("配对失败：请检查服务、传输配置与配对码。响应丢失时请管理员重新配对；未自动重试。");}); }
             });
         }catch(Exception e) { Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show(); }
     }

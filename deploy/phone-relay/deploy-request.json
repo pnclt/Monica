@@ -1,4 +1,4 @@
 {
-  "operation": "deploy",
-  "request_id": "initial-ecs-install"
+  "operation": "bootstrap",
+  "request_id": "http-pixel6-enrollment-20261130"
 }
