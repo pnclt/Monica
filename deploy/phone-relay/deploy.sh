@@ -27,13 +27,14 @@ printf '%s\n' "$MONICA_BOOTSTRAP_RECIPIENT" > "$private/bootstrap-recipient.pem"
 openssl x509 -in "$private/bootstrap-recipient.pem" -noout >/dev/null 2>&1 || fail 'Invalid recipient X509 certificate'
 export MONICA_DEPLOY_HOST=${MONICA_PUBLIC_HOST:-$host}
 export MONICA_DEPLOY_OPERATION=${DEPLOY_OPERATION:-}
+export MONICA_DEPLOY_SCHEME=${MONICA_PUBLIC_SCHEME:-https}
 python3 - "$private/deploy-input.json" <<'PY'
 import importlib.util,json,os,pathlib,sys
 spec=importlib.util.spec_from_file_location('configure','deploy/phone-relay/deploy-configure.py')
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 request=json.loads(pathlib.Path('deploy/phone-relay/deploy-request.json').read_text())
 value={'operation':os.environ.get('MONICA_DEPLOY_OPERATION') or request['operation'],
-       'public_host':os.environ['MONICA_DEPLOY_HOST'],'commit':os.environ['GITHUB_SHA'],
+       'public_host':os.environ['MONICA_DEPLOY_HOST'],'public_scheme':os.environ['MONICA_DEPLOY_SCHEME'],'commit':os.environ['GITHUB_SHA'],
        'run_id':os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']}
 module.validate_input(value)
 pathlib.Path(sys.argv[1]).write_text(json.dumps(value))

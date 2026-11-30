@@ -27,6 +27,7 @@ python3 "$source_dir/deploy/phone-relay/deploy-configure.py" "$root" "$source_di
 read_input() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$root/private/input.json" "$1"; }
 operation=$(read_input operation); commit=$(read_input commit); run_id=$(read_input run_id)
 public_host=$(read_input public_host); san=$(read_input san); base_url=$(read_input base_url)
+public_scheme=$(read_input public_scheme)
 curl_resolve=$(read_input curl_resolve)
 release="$root/releases/$commit"
 delivery="$root/deliveries/$run_id"
@@ -220,10 +221,17 @@ finally:
 location = /monica { return 404; }
 location ^~ /monica/ { return 404; }
 HTTP
+    if [[ $public_scheme == http ]]; then
+        cat > "$snippets/monica-http-block.conf" <<'HTTP_DEV'
+# Explicit user-selected HTTP development mode: only Monica routes are enabled.
+include /etc/nginx/snippets/monica-routes.conf;
+HTTP_DEV
+    fi
     cat > "$snippets/monica-routes.conf" <<'ROUTES'
 # Monica-owned HTTPS route; trailing slash strips /monica/ before forwarding.
 location = /monica { return 308 /monica/; }
 location ^~ /monica/ {
+    access_log off;
     client_max_body_size 16m;
     proxy_pass https://monica_relay_backend/;
     proxy_http_version 1.1;
@@ -231,7 +239,7 @@ location ^~ /monica/ {
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $monica_connection_upgrade;
     proxy_set_header Authorization $http_authorization;
-    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Proto $scheme;
     proxy_ssl_server_name on;
     proxy_ssl_name monica-relay;
     proxy_ssl_verify on;
@@ -268,21 +276,27 @@ EDGE
     chmod 644 "$sites/monica-edge.conf" "$snippets/monica-routes.conf" "$snippets/monica-http-block.conf"
     docker exec "$web" nginx -t >/dev/null 2>&1 || fail 'New Nginx configuration rejected; restoring backup'
     docker exec "$web" nginx -s reload >/dev/null 2>&1 || fail 'Nginx reload failed; restoring backup'
-    # Resolve locally while retaining the configured host for SAN verification.
+    # Only the public edge scheme changes. Native upstream TLS remains verified.
+    edge_tls=()
+    [[ $public_scheme != https ]] || edge_tls=(--cacert "$root/private/edge-ca.pem")
     for attempt in $(seq 1 5); do
-        if curl --noproxy '*' --connect-timeout 2 --max-time 5 -fsS --cacert "$root/private/edge-ca.pem" --resolve "$curl_resolve" "$base_url/health" >/dev/null 2>&1; then break; fi
+        if curl --noproxy '*' --connect-timeout 2 --max-time 5 -fsS "${edge_tls[@]}" --resolve "$curl_resolve" "$base_url/health" >/dev/null 2>&1; then break; fi
         sleep 1
     done
     if ! edge_result=$(curl --noproxy '*' --connect-timeout 2 --max-time 5 -fsS -o /dev/null \
         --write-out 'http_code=%{http_code} ssl_verify_result=%{ssl_verify_result}' \
-        --cacert "$root/private/edge-ca.pem" --resolve "$curl_resolve" "$base_url/health" 2>&1); then
+        "${edge_tls[@]}" --resolve "$curl_resolve" "$base_url/health" 2>&1); then
         # Fixed local health URL, no authentication/query/body. Limit diagnostic
         # text and never print a response body or proxy environment values.
         printf 'Edge health diagnostic: %.600s\n' "$edge_result"
-        fail 'Edge HTTPS health check failed; restoring backup'
+        fail 'Selected public transport health check failed; restoring backup'
     fi
     http_status=$(curl --noproxy '*' --connect-timeout 2 --max-time 5 -s -o /dev/null -w '%{http_code}' -H "Host: $public_host" http://127.0.0.1/monica/health)
-    [[ $http_status == 404 ]] || fail 'Plain HTTP /monica guard failed; restoring backup'
+    if [[ $public_scheme == https ]]; then
+        [[ $http_status == 404 ]] || fail 'Plain HTTP /monica guard failed; restoring backup'
+    else
+        [[ $http_status == 200 ]] || fail 'Explicit HTTP /monica health failed; restoring backup'
+    fi
 elif [[ $operation == bootstrap ]]; then
     [[ -f $root/private/installed ]] && managed monica-relay || fail 'Deploy Relay before refreshing enrollment'
 fi
@@ -295,6 +309,13 @@ if [[ $operation == bootstrap || ! -f $root/private/bootstrap-created ]]; then
     cli bootstrap --account owner --device pixel6 --packages com.tencent.mm,com.monica.agent --out "/tmp/$out"
     docker exec monica-relay cat "/tmp/$out" > "$root/private/$out"
     chmod 600 "$root/private/$out"
+    python3 - "$root/private/$out" "$root/private/input.json" <<'BOOTSTRAP_METADATA'
+import json,sys
+with open(sys.argv[1]) as stream: value=json.load(stream)
+with open(sys.argv[2]) as stream: settings=json.load(stream)
+for key in ('base_url','public_scheme','allow_insecure_http','tls_mode'):value[key]=settings[key]
+with open(sys.argv[1],'w') as stream:json.dump(value,stream,indent=2)
+BOOTSTRAP_METADATA
     openssl cms -encrypt -binary -aes256 -outform DER -in "$root/private/$out" \
         -out "$delivery/bootstrap.enc" "$recipient" 2>/dev/null || fail 'Bootstrap encryption failed'
     docker exec monica-relay rm -f "/tmp/$out"
@@ -304,8 +325,8 @@ cp "$root/private/edge-ca.pem" "$delivery/edge-ca.pem"
 python3 - "$root/private/input.json" "$delivery/deployment.json" "$bootstrap_created" <<'PY'
 import json,sys
 value=json.load(open(sys.argv[1]))
-report={key:value[key] for key in ('operation','commit','run_id','base_url')}
-report.update(tls_mode='development-private-ca',bootstrap_created=sys.argv[3]=='true',
+report={key:value[key] for key in ('operation','commit','run_id','base_url','public_scheme','allow_insecure_http','tls_mode')}
+report.update(bootstrap_created=sys.argv[3]=='true',
               warning='Relay transport only; external Agent worker and phone pairing are separate')
 with open(sys.argv[2],'w') as stream: json.dump(report,stream,indent=2)
 PY
@@ -320,6 +341,13 @@ openssl x509 -in "$root/private/edge-server.pem" -noout -enddate >> "$delivery/i
 printf 'edge_ca_' >> "$delivery/image-versions.txt"
 openssl x509 -in "$root/private/edge-ca.pem" -noout -enddate >> "$delivery/image-versions.txt"
 if [[ $operation == deploy ]]; then
+    python3 - "$root/private/input.json" "$root/private/public-endpoint.json" <<'INSTALLED_ENDPOINT'
+import json,os,sys
+with open(sys.argv[1]) as stream:value=json.load(stream)
+target=sys.argv[2]
+with open(target+'.new','w') as stream:json.dump({key:value[key] for key in ('public_host','public_scheme')},stream)
+os.chmod(target+'.new',0o600);os.replace(target+'.new',target)
+INSTALLED_ENDPOINT
     touch "$root/private/installed"
     printf '%s' "$commit" > "$root/private/current-commit"
 fi

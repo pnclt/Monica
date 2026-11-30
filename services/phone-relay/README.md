@@ -2,6 +2,8 @@
 
 Authenticated `monica.executor.v1` REST/WSS service using real PostgreSQL. The phone initiates a TLS connection; this module never uses ADB, runs an LLM, sends a WeChat message, or reports a queued command as a completed business task.
 
+The ECS deployment also supports an explicitly selected HTTP/WS development edge at `/monica`, as requested for this installation. Set `MONICA_PUBLIC_SCHEME=http`, enable the phone's HTTP test checkbox, and opt the Agent client in separately. The proxy still uses verified native TLS to this service; public credentials and payloads have no transport encryption in that mode. See the [ECS deployment instructions](../../deploy/phone-relay/deploy.README.md). No connection failure automatically falls back to HTTP.
+
 The normative contract is [`contracts/phone-executor/v1/CONTRACT.md`](../../contracts/phone-executor/v1/CONTRACT.md). This implementation provides:
 
 - One-time transactional enrollment, separate device long/short credentials and Agent keys, account/device/App/capability grants, revocation.
@@ -44,6 +46,8 @@ python -m monica_relay --config /private/relay-config.json serve --host 192.168.
 Private configuration contains `database_url`, `artifacts_dir`, `ssl_certfile`, `ssl_keyfile`. A development CA is trusted explicitly by clients, while hostname verification stays enabled. `MONICA_RELAY_DATABASE_URL` can override the database URL. Never print the DSN or the enrollment/Agent tokens. Development artifacts and TLS material must stay under ignored `artifacts/`, not source control.
 
 `bootstrap` creates a new Agent principal/grant and a 5-minute pairing code for a device slot. It refuses an existing output file or silently changing an existing device policy. Re-enrollment replaces old device credentials and invalidates existing leases. `--agent-capabilities device.read,screen.read,events.read` creates a Reader without UI control. `--agent-packages` narrows the Agent's App subset. The device policy remains the supplied `--packages/--capabilities` set.
+
+MVP credential lifetimes are explicit: Agent keys/grants last 7 days, device enrollment credentials 30 days, and device access tokens 10 minutes. The phone reauthenticates for short access tokens; it does not yet rotate the 30-day enrollment credential. Owners must renew Agent access or re-enroll the device as appropriate; this is not an indefinite unattended credential lifecycle. Issuing another bootstrap does not revoke earlier Agent principals automatically.
 
 ```text
 python -m monica_relay --config /private/relay-config.json revoke --principal PRINCIPAL_ID

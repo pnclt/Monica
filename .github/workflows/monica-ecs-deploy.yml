@@ -45,6 +45,7 @@ jobs:
           SERVER_USER: ${{ vars.SERVER_USER }}
           SERVER_PORT: ${{ vars.SERVER_PORT }}
           MONICA_PUBLIC_HOST: ${{ vars.MONICA_PUBLIC_HOST }}
+          MONICA_PUBLIC_SCHEME: ${{ vars.MONICA_PUBLIC_SCHEME }}
           MONICA_BOOTSTRAP_RECIPIENT: ${{ vars.MONICA_BOOTSTRAP_RECIPIENT }}
           DEPLOY_OPERATION: ${{ inputs.operation }}
         run: bash deploy/phone-relay/deploy.sh

@@ -4,7 +4,7 @@
 
 ## Auth and API
 
-Production HTTPS/WSS. Development uses an owner-supplied trusted local CA/certificate, still verifying certificate and hostname. No trust-all or disabling hostname verification. Secrets in Authorization header or designated TLS enrollment/token bodies, never URLs/logs/CLI arguments. Agent and device credentials are separate opaque random secrets with server-side digests. Scope by account/device/packages/capabilities. No unauthenticated control endpoints.
+Production and default development use HTTPS/WSS. TLS development uses an owner-supplied trusted local CA/certificate, still verifying certificate and hostname. No trust-all or disabling hostname verification. An explicit owner-selected HTTP/WS development exception is permitted: deployment selects `MONICA_PUBLIC_SCHEME=http`, Android persists `allow_insecure_http=true`, and the Agent client requires `allow_insecure_http=True` / CLI `--allow-insecure-http` / `MONICA_ALLOW_INSECURE_HTTP=1`. Defaults remain false/HTTPS, redirects or connection failures never trigger automatic downgrade, and HTTP pairing does not require an edge CA. HTTP/WS provides no transport encryption for credentials, messages or screenshots and must be reported as plaintext development. This does not change command/protocol payloads or authentication/grant/lease checks. Nginx may proxy this explicitly enabled public HTTP endpoint to the Relay over independently verified native HTTPS/WSS; the Relay need not disable its TLS requirement or trust forwarded scheme headers. Secrets stay in Authorization header or designated enrollment/token bodies, never URLs/logs/CLI arguments. Agent and device credentials are separate opaque random secrets with server-side digests. Scope by account/device/packages/capabilities. No unauthenticated control endpoints.
 
 - Admin CLI (server-local) creates account, device slot + one-use 5-minute pairing code, Agent identity/key/grants, and revokes credentials. Write generated secrets into an explicitly specified ignored file; do not print them in routine tool output.
 - `POST /v1/enrollment/claim`: `{protocol,pairing_code,install_id,device_name}` -> `{protocol,account_id,device_id,device_credential,credential_expires_at_ms}`. One-use code consumed transactionally.
@@ -19,6 +19,8 @@ Production HTTPS/WSS. Development uses an owner-supplied trusted local CA/certif
 Lease representation: `{lease_id,session_id,fence,expires_at_ms,policy_version,target_package,allowed_packages,capabilities}`. Fence is a persistent monotonic integer per device. Revocation invalidates lease and queued commands; outgoing commands checked again at dispatch. Same command ID+same canonical JSON returns existing result; different content ->409. Never replay unknown actions.
 
 ## Device WebSocket
+
+The public transport is WSS by default. Only the explicit HTTP development exception above permits WS with the same endpoint, headers and message payloads; the private Nginx-to-Relay hop can remain native WSS.
 
 `WSS /v1/device/connect`, Authorization: Bearer device access token. Token identifies device; no device ID trusted from URL. JSON text frames, control<=256KiB; event batch<=1MiB. PNG via HTTP. Heartbeat ~25s, stale~75s. Token expiry/revocation closes authenticated session; reconnect obtains new token. Endpoint accepts only device access token.
 

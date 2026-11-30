@@ -37,7 +37,7 @@ Invoke-Checked (Join-Path $JdkRoot 'bin\jar.exe') @('cf',(Join-Path $stage 'clas
 Invoke-Checked (Join-Path $bt 'd8.bat') (@('--min-api','30','--lib',$platform,'--output',(Join-Path $stage 'dex'),(Join-Path $stage 'classes.jar'))+$libraries)
 Invoke-Checked (Join-Path $bt 'aapt2.exe') @('compile','--dir',(Join-Path $PSScriptRoot 'app\src\main\res'),'-o',(Join-Path $stage 'resources.zip'))
 Invoke-Checked (Join-Path $bt 'aapt2.exe') @('link','-o',(Join-Path $stage 'unsigned.apk'),'-I',$platform,'--manifest',(Join-Path $PSScriptRoot 'app\src\main\AndroidManifest.xml'),
-    '--debug-mode','--min-sdk-version','30','--target-sdk-version','34','--version-code','6','--version-name','0.6.0',(Join-Path $stage 'resources.zip'))
+    '--debug-mode','--min-sdk-version','30','--target-sdk-version','34','--version-code','7','--version-name','0.6.1',(Join-Path $stage 'resources.zip'))
 Invoke-Checked (Join-Path $JdkRoot 'bin\jar.exe') @('uf',(Join-Path $stage 'unsigned.apk'),'-C',(Join-Path $stage 'dex'),'classes.dex')
 # Ship the upstream license alongside the small adapted gesture helper.
 Invoke-Checked (Join-Path $JdkRoot 'bin\jar.exe') @('uf',(Join-Path $stage 'unsigned.apk'),'-C',(Join-Path $PSScriptRoot 'app\src\main'),'assets')

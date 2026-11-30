@@ -1,6 +1,6 @@
 # Monica 手机执行器：通知采集、视觉与原生控制
 
-Android独立APK，包名`com.monica.agent`，API 30+、arm64-v8a。当前版本0.6.0：手机作为私有云Agent的执行器，提供主动HTTPS/WSS连接、配对凭据加密、通知Outbox/ACK和带租约的单命令执行；保留截图/手势/输入、OCR/OpenCV、已发布页面规则和确定性规则校验；合并原通知工程的系统通知采集、App名单、正文开关、更新/移除事件与私有日志。
+Android独立APK，包名`com.monica.agent`，API 30+、arm64-v8a。当前版本0.6.1：手机作为私有云Agent的执行器，提供默认HTTPS/WSS及明确启用的HTTP/WS测试连接、配对凭据加密、通知Outbox/ACK和带租约的单命令执行；保留截图/手势/输入、OCR/OpenCV、已发布页面规则和确定性规则校验；合并原通知工程的系统通知采集、App名单、正文开关、更新/移除事件与私有日志。
 
 手机不创建本地规划器或页面学习模型线程，ModelClient也拒绝模型请求。主界面移除模型设置、目标输入、任务启动和恢复。首次进入执行器模式清理旧模型配置与旧任务恢复检查点，原始证据与页面规则保留。旧规划代码保留为历史，不参与当前运行。
 
@@ -8,7 +8,7 @@ Android独立APK，包名`com.monica.agent`，API 30+、arm64-v8a。当前版本
 
 私有云Relay连接和手机命令dispatcher已实现。当前支持`app.open`、`capture`、`observe`、`tap`、`swipe`、`back`、`input_text`和`notification.open`（仅当前有效微信通知）；规则导入未实现，也不宣传该能力。Pixel 6已通过明确可信CA及hostname校验，经WiFi/LAN与真实Relay配对上线；完整实机控制链路仍在联调。外部Agent承担规划、模型调用和业务调度，手机不运行本地Agent worker。完整分工见[执行器迁移方案](../../docs/cloud-agent-phone-executor-plan.md)，调用说明见[Skill](../../integrations/phone-executor/SKILL.md)。
 
-控制使用`AccessibilityService.takeScreenshot`、`dispatchGesture`和用户选择的辅助输入法`InputConnection`，不通过shell、Instrumentation、UiAutomation或电脑服务执行。运行时无手机入站控制端口，不依赖ADB；手机主动连接HTTPS/WSS Relay。P0四项原生验证仍不联网。
+控制使用`AccessibilityService.takeScreenshot`、`dispatchGesture`和用户选择的辅助输入法`InputConnection`，不通过shell、Instrumentation、UiAutomation或电脑服务执行。运行时无手机入站控制端口，不依赖ADB；手机主动连接Relay；HTTPS/WSS为默认，HTTP/WS需每个绑定明确开启测试模式。P0四项原生验证仍不联网。
 
 ## 历史：0.2–0.4 Agent任务
 
@@ -85,11 +85,11 @@ python tools\mobile_agent.py export --run latest --adb C:\Users\Administrator\Ap
 Pixel 6的四项基础能力已完成实际拔线自测，导出报告与原图核对通过；真实App适配检查目前在USB连接状态完成。实机结果见 [P0验证记录](../../docs/pixel6-native-control-validation.md)，具体通过范围以真实报告为准。
 
 
-## 0.6.0 relay integration
+## 0.6.1 relay integration
 
-The phone now contains a user-started outbound HTTPS/WSS relay transport, encrypted device enrollment credentials, SQLite notification outbox and command ledger, lease/fence/execution-epoch guards, and deterministic native command dispatch. No model or task planner is enabled. Actual supported commands are advertised after the authenticated hello: app.open, capture, observe, tap, swipe, back, input_text and notification.open (WeChat active notification only). Rule import remains outside the advertised capability set until implemented.
+The phone now contains a user-started outbound relay transport (HTTPS/WSS by default; explicit HTTP/WS test opt-in), encrypted device enrollment credentials, SQLite notification outbox and command ledger, lease/fence/execution-epoch guards, and deterministic native command dispatch. No model or task planner is enabled. Actual supported commands are advertised after the authenticated hello: app.open, capture, observe, tap, swipe, back, input_text and notification.open (WeChat active notification only). Rule import remains outside the advertised capability set until implemented.
 
-Before building, run `python apps/mobile-agent/prepare_relay.py` to fetch/verify pinned network JARs. The offline build then verifies all six dependency hashes. Build output version is 0.6.0. No installation or phone action is performed by the build.
+Before building, run `python apps/mobile-agent/prepare_relay.py` to fetch/verify pinned network JARs. The offline build then verifies all six dependency hashes. Build output version is 0.6.1 (version code 7). No installation or phone action is performed by the build.
 
 Main screen → 私有云配对与连接. Enter the HTTPS base URL (optionally including a reverse-proxy prefix such as `https://relay.example/monica`, without /v1), a one-use pairing code, local allowed packages, and optional trusted private CA PEM/base64 DER. The code field is masked and cleared after successful pairing. Click 配对设备, then 启动云端连接; the user-visible foreground notification provides 停止连接. Public-CA servers leave the optional CA field empty. Unpairing explicitly clears encrypted credentials and pending outbox/command state after confirmation, retaining historical debug logs.
 
@@ -106,3 +106,11 @@ Native gesture/input operations keep an independent physical-operation gate unti
 TLS teardown and upload cancellation first invalidate the logical generation synchronously, then cancel/close only captured retired clients on a dedicated background cleanup executor. This keeps SSL socket shutdown off Android’s main thread and prevents a delayed cleanup from closing a new connection. Host regression checks include a blocked-close latch to verify immediate logical invalidation and asynchronous cleanup.
 
 The base URL retains a reverse-proxy prefix for enrollment, token, artifact HTTP requests and WSS `/v1/device/connect`. One trailing slash is removed. Prefix segments allow ASCII letters, digits, underscores and hyphens; query/fragment/userinfo, repeated slashes, dot segments and percent-encoded paths are rejected. Configure Nginx to forward `/monica/v1/…` to Relay `/v1/…`, including WebSocket upgrade headers.
+
+### HTTP/WS测试连接（0.6.1）
+
+配对页URL下方新增默认不勾选的“允许 HTTP 测试连接（无传输加密）”。要使用ECS明文测试入口，先解除旧绑定，填写`http://<host>/monica`，明确勾选此项并清空CA字段，再使用新配对码配对、启动连接。HTTP传输包括配对凭据、通知与截图，均不加密；状态页和前台连接通知会标明HTTP测试。HTTP不会自动启用或由HTTPS失败降级。
+
+`allow_insecure_http`作为严格boolean与该绑定一起由Android Keystore加密保存；旧版配置缺省false。解除配对清除该配置以及界面勾选、URL和CA，下一绑定必须重新明确选择。HTTP拒绝非空CA（包括可选开发资产预填的CA）；HTTPS继续正常证书链和hostname校验。`http://host/monica`派生`ws://host/monica/v1/device/connect`，其他`/v1`接口也保留前缀。
+
+调试APK的Manifest允许cleartext以供测试，但Relay URL验证和OkHttp实际请求拦截器都检查当前绑定的显式许可。即使HTTPS绑定误勾测试选项，它的请求也不能降级为HTTP；重定向和自动重试仍关闭。`test_relay.ps1`覆盖HTTP显式许可、CA隔离、HTTP/WS与HTTPS/WSS前缀和拒绝降级。

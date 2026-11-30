@@ -31,7 +31,7 @@ jobs:
         env:
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
           SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
-          SERVER_KNOWN_HOSTS: ${{ secrets.SERVER_KNOWN_HOSTS }}
+          SERVER_KNOWN_HOSTS: ${{ secrets.SERVER_KNOWN_HOSTS || vars.SERVER_KNOWN_HOSTS }}
           SERVER_USER: ${{ vars.SERVER_USER }}
           SERVER_PORT: ${{ vars.SERVER_PORT }}
         run: bash deploy/phone-relay/inspect.sh

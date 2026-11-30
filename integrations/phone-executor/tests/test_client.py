@@ -2,6 +2,7 @@
 import copy
 import base64
 import importlib.util
+import io
 import json
 from pathlib import Path
 import ssl
@@ -39,6 +40,34 @@ def observation(device='pixel6'):
 
 
 class PureContractTests(unittest.TestCase):
+    def test_insecure_http_requires_explicit_opt_in_and_rejects_ca(self):
+        for base in ('http://relay.example/monica','http://127.0.0.1:8780/monica'):
+            with self.subTest(base=base):
+                with self.assertRaises(ValueError):phone.Client(base,'fake-test-token')
+                self.assertEqual(phone.Client(base,'fake-test-token',allow_insecure_http=True).base,base)
+                with self.assertRaisesRegex(ValueError,'CA'):
+                    phone.Client(base,'fake-test-token',ca_file='unused-ca.pem',allow_insecure_http=True)
+        with self.assertRaises(ValueError):
+            phone.Client('http://relay.example/monica','fake-test-token',allow_insecure_http='false')
+        for base in ('ftp://relay.example','http://user:secret@relay.example','http://relay.example?token=x'):
+            with self.subTest(base=base),self.assertRaises(ValueError):
+                phone.Client(base,'fake-test-token',allow_insecure_http=True)
+
+    def test_cli_http_opt_in_is_flag_or_exact_environment_one(self):
+        for value,flag,accepted in [(None,False,False),('0',False,False),('true',False,False),
+                                    ('1',False,True),(None,True,True)]:
+            env={'MONICA_RELAY_URL':'http://relay.example/monica','MONICA_DEVICE_ID':'pixel6',
+                 'MONICA_RELAY_AGENT_TOKEN':'fake-test-token'}
+            if value is not None:env['MONICA_ALLOW_INSECURE_HTTP']=value
+            argv=['phone.py']+(['--allow-insecure-http'] if flag else [])+['devices']
+            with self.subTest(value=value,flag=flag),patch.dict(phone.os.environ,env,clear=True),\
+                 patch.object(phone.sys,'argv',argv),patch('sys.stdout',new_callable=io.StringIO),\
+                 patch.object(phone.Client,'devices',return_value={'protocol':phone.PROTOCOL,'devices':[]}) as devices:
+                if accepted:self.assertEqual(phone.main(),0);devices.assert_called_once_with()
+                else:
+                    with self.assertRaises(ValueError):phone.main()
+                    devices.assert_not_called()
+
     def test_packaged_schema_matches_frozen_contract(self):
         for name in ('command.schema.json','protocol.json'):
             self.assertEqual((PACKAGE/'references'/name).read_bytes(),
@@ -168,6 +197,7 @@ class HttpContractTests(unittest.TestCase):
         with self.assertRaises(phone.RelayError):self.client.result(str(uuid.uuid4()))
 
     def test_mutation_http_failure_is_uncertain_and_never_retried(self):
+        self.client=phone.Client(self.client.base,'fake-test-token','pixel6',direct=True,allow_insecure_http=True)
         self.fail_post=True;command=phone.build_command('pixel6',self.grant,'capture')
         with self.assertRaises(phone.RelayError) as context:self.client.submit(command)
         error=context.exception
@@ -197,6 +227,13 @@ class HttpContractTests(unittest.TestCase):
         self.redirect=True
         self.client.base+='/monica'
         with self.assertRaises(phone.RelayError):self.client.capabilities()
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.calls[0][1],'/monica/v1/devices/pixel6/capabilities')
+
+    def test_explicit_insecure_http_still_rejects_redirect(self):
+        self.redirect=True
+        client=phone.Client(self.client.base+'/monica','fake-test-token','pixel6',direct=True,allow_insecure_http=True)
+        with self.assertRaises(phone.RelayError):client.capabilities()
         self.assertEqual(len(self.calls),1)
         self.assertEqual(self.calls[0][1],'/monica/v1/devices/pixel6/capabilities')
 
@@ -295,7 +332,7 @@ class PrefixMountTests(unittest.TestCase):
             for trailing_slash in ('','/'):
                 with self.subTest(trailing_slash=trailing_slash):
                     client=phone.Client('http://127.0.0.1:%d%s%s'%(server.server_port,prefix,trailing_slash),
-                                        'fake-test-token','pixel6',True,direct=True)
+                                        'fake-test-token','pixel6',direct=True,allow_insecure_http=True)
                     self.assertEqual(client.devices()['devices'][0]['device_id'],'pixel6')
                     self.assertEqual(client.capabilities()['commands'],['capture'])
                     current=client.acquire_lease('job-1','com.monica.agent')

@@ -220,10 +220,13 @@ def build_command(device, lease, name, parameters=None, observation=None, ttl_ms
 
 
 class Client:
-    def __init__(self, base, token, device='', allow_local_http=False, ca_file=None, direct=False, timeout=30):
+    def __init__(self, base, token, device='', allow_local_http=False, ca_file=None, direct=False, timeout=30, allow_insecure_http=False):
+        if not isinstance(allow_insecure_http,bool): raise ValueError('allow_insecure_http must be boolean')
         parsed=urllib.parse.urlsplit(base)
         if not parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment or parsed.scheme not in ('https','http'): raise ValueError('Invalid relay base URL')
-        if parsed.scheme!='https' and not (allow_local_http and parsed.hostname in ('127.0.0.1','localhost','::1')): raise ValueError('HTTPS required; loopback HTTP must be explicitly enabled')
+        if parsed.scheme=='http':
+            if not (allow_insecure_http or (allow_local_http and parsed.hostname in ('127.0.0.1','localhost','::1'))): raise ValueError('HTTPS required; HTTP needs explicit --allow-insecure-http (loopback tests may use --allow-local-http)')
+            if ca_file: raise ValueError('HTTP cannot use a CA file; remove the CA setting or use HTTPS')
         if not isinstance(token,str) or not token.strip() or any(ord(c)<33 or ord(c)>126 for c in token): raise ValueError('Set valid Agent token environment or private token file')
         if device: identifier(device,'device ID')
         if not 0<timeout<=120: raise ValueError('Request timeout must be 0..120 seconds')
@@ -342,6 +345,7 @@ class Client:
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--allow-local-http',action='store_true',help='Loopback mock/development only')
+    parser.add_argument('--allow-insecure-http',action='store_true',help='Explicit HTTP opt-in; credentials and payloads travel without transport encryption')
     parser.add_argument('--ca-file',type=Path,help='Additional trusted CA; hostname validation stays enabled')
     parser.add_argument('--token-file',type=Path,help='Private Agent token file, not the token value')
     parser.add_argument('--direct',action='store_true',help='Explicitly connect without environment proxies')
@@ -366,7 +370,7 @@ def main():
     else:
         token_file=args.token_file or os.environ.get('MONICA_RELAY_AGENT_TOKEN_FILE')
         token=token_from_file(token_file) if token_file else os.environ.get('MONICA_RELAY_AGENT_TOKEN','')
-        client=Client(os.environ.get('MONICA_RELAY_URL',''),token,device,args.allow_local_http,args.ca_file or os.environ.get('MONICA_RELAY_CA_FILE'),args.direct or os.environ.get('MONICA_RELAY_DIRECT')=='1')
+        client=Client(os.environ.get('MONICA_RELAY_URL',''),token,device,args.allow_local_http,args.ca_file or os.environ.get('MONICA_RELAY_CA_FILE'),args.direct or os.environ.get('MONICA_RELAY_DIRECT')=='1',allow_insecure_http=args.allow_insecure_http or os.environ.get('MONICA_ALLOW_INSECURE_HTTP')=='1')
         if args.operation=='devices': result=client.devices()
         elif args.operation=='capabilities': result=client.capabilities()
         elif args.operation=='events': result=client.events(args.after)

@@ -51,11 +51,11 @@ public final class RelayConnectionService extends Service {
                 opened=http;
                 JSONObject auth=RelayConfig.post(http,loaded.baseUrl+"/v1/device/token",Json.obj("protocol",RelayConfig.PROTOCOL,"device_id",loaded.deviceId,"device_credential",loaded.credential),null);
                 if(!RelayConfig.PROTOCOL.equals(auth.getString("protocol"))||!loaded.deviceId.equals(auth.getString("device_id")))throw new IOException("设备认证身份不一致");
-                String access=auth.getString("access_token");long expires=auth.getLong("expires_at_ms");JSONArray allowed=auth.getJSONArray("allowed_packages"),capabilities=auth.getJSONArray("capabilities");
+                String access=auth.getString("access_token"),socketAddress=RelayEndpoint.socketUrl(loaded.baseUrl,loaded.allowInsecureHttp);long expires=auth.getLong("expires_at_ms");JSONArray allowed=auth.getJSONArray("allowed_packages"),capabilities=auth.getJSONArray("capabilities");
                 main.post(()->{
                     if(!active||epoch!=current||!store.bindingValid(expectedBinding)) { cleanup(http,null);return; }
                     binding=expectedBinding;config=loaded;client=http;token=access;tokenExpiry=expires;tokenPackages=allowed;tokenCapabilities=capabilities;connecting=false;
-                    Request request=new Request.Builder().url(loaded.baseUrl.replaceFirst("^https:","wss:")+"/v1/device/connect").header("Authorization","Bearer "+access).build();
+                    Request request=new Request.Builder().url(socketAddress).header("Authorization","Bearer "+access).build();
                     socket=http.newWebSocket(request,new WebSocketListener() {
                         @Override public void onMessage(WebSocket web,String text) {
                             if(text.length()>1048576) { web.close(1009,"message limit");return; }
@@ -67,7 +67,7 @@ public final class RelayConnectionService extends Service {
                         @Override public void onClosed(WebSocket web,int code,String reason) { main.post(()->{if(socket==web&&epoch==current)lost("连接已关闭，等待重连");}); }
                     });
                 });
-            }catch(Exception error) { cleanup(opened,null);main.post(()->{if(active&&epoch==current) { connecting=false;lost("认证或TLS连接失败，请检查配对和证书"); }}); }
+            }catch(Exception error) { cleanup(opened,null);main.post(()->{if(active&&epoch==current) { connecting=false;lost("认证或连接失败，请检查配对、地址与传输配置"); }}); }
         });
     }
     private void handle(JSONObject data) {
@@ -78,7 +78,7 @@ public final class RelayConnectionService extends Service {
             if("hello".equals(type)) {
                 if(!RelayConfig.PROTOCOL.equals(data.getString("protocol"))||!config.deviceId.equals(data.getString("device_id")))throw new IllegalArgumentException("Relay identity mismatch");
                 generation=data.getLong("connection_generation");serverAtHello=data.getLong("server_time_ms");elapsedAtHello=SystemClock.elapsedRealtime();serverOffset=serverAtHello-System.currentTimeMillis();connectionAttempt=0;maxSentSeq=0;dispatcher.connected(generation);
-                send(Json.obj("type","capabilities","protocol",RelayConfig.PROTOCOL,"commands",new JSONArray(RelayDispatcher.COMMANDS),"permissions",Json.obj("accessibility",ServiceAccess.enabled(this),"notification_access",MonitorController.hasAccess(this),"local_allowed_packages",config.packages),"install_id",store.installId(),"execution_epoch",dispatcher.executionEpoch));update("已连接 · "+config.deviceId);io.execute(this::sendEvents);
+                send(Json.obj("type","capabilities","protocol",RelayConfig.PROTOCOL,"commands",new JSONArray(RelayDispatcher.COMMANDS),"permissions",Json.obj("accessibility",ServiceAccess.enabled(this),"notification_access",MonitorController.hasAccess(this),"local_allowed_packages",config.packages),"install_id",store.installId(),"execution_epoch",dispatcher.executionEpoch));update("已连接 · "+(config.baseUrl.startsWith("http:")?"HTTP测试 · ":"")+config.deviceId);io.execute(this::sendEvents);
             } else if("ping".equals(type))send(Json.obj("type","pong","nonce",data.opt("nonce"),"device_time_ms",System.currentTimeMillis()));
             else if("pong".equals(type)) { }
             else if("events_ack".equals(type)) {

@@ -6,13 +6,16 @@ Use these commands only with a configured real Relay. Replace discovered IDs and
 
 | Environment variable | Meaning |
 |---|---|
-| `MONICA_RELAY_URL` | HTTPS origin/deployment prefix, without trailing `/v1` |
+| `MONICA_RELAY_URL` | HTTPS origin/deployment prefix, without trailing `/v1`; explicit HTTP mode is described below |
 | `MONICA_DEVICE_ID` | Exact device selected from discovery |
 | `MONICA_RELAY_AGENT_TOKEN_FILE` | Private Agent-only text/JSON credential file |
 | `MONICA_RELAY_CA_FILE` | Owner CA PEM for private development TLS; omit for public trust |
 | `MONICA_RELAY_DIRECT` | `1` for explicitly direct connections without environment proxies |
+| `MONICA_ALLOW_INSECURE_HTTP` | Exactly `1` explicitly permits an authorized HTTP deployment; omit for default HTTPS |
 
 A token JSON file can contain the admin output's agent_key and unrelated metadata; it must not contain multiple ambiguous credential-key fields. Do not copy keys into prompts/argv or substitute device credentials.
+
+For an authorized HTTP test, set `MONICA_RELAY_URL=http://your-relay.example/monica`, set `MONICA_ALLOW_INSECURE_HTTP=1`, and remove the CA variable. Alternatively pass `--allow-insecure-http` before each CLI subcommand. Bearer credentials, notifications, commands and screenshots are plaintext on this transport; HTTPS remains the default. HTTP with a CA file is rejected, and no mode follows redirects or retries mutations. These are configuration examples, not evidence that an external phone has connected.
 
 ## Discover and acquire control
 

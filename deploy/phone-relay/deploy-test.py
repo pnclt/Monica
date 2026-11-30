@@ -22,6 +22,48 @@ BASH=shutil.which('bash') or (str(Path('C:/Program Files/Git/bin/bash.exe')) if 
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_legacy_endpoint_is_saved_before_pending_http_deploy_and_survives_failure(self):
+        value={'operation':'deploy','commit':'a'*40,'run_id':'123-1','public_host':'192.0.2.10'}
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);private=root/'private';private.mkdir()
+            with mock.patch.object(configure.os,'chown',create=True):
+                configure.configure(root,dict(value))
+                legacy=json.loads((private/'input.json').read_text());legacy.pop('public_scheme')
+                (private/'input.json').write_text(json.dumps(legacy))
+                (private/'installed').touch()
+                (private/'config.json').chmod(0o600)
+                configure.configure(root,dict(value,public_scheme='http'))
+                self.assertEqual(json.loads((private/'public-endpoint.json').read_text())['public_scheme'],'https')
+                # No successful deployment finalization: simulate rollback and
+                # refresh using only the last installed transport.
+                (private/'config.json').chmod(0o600)
+                refresh=configure.configure(root,dict(value,operation='bootstrap',public_scheme='http'))
+                self.assertEqual(refresh['base_url'],'https://192.0.2.10/monica')
+                self.assertIs(refresh['allow_insecure_http'],False)
+            for path in private.iterdir():path.chmod(0o600)
+
+    def test_public_http_requires_explicit_scheme_and_bootstrap_reuses_installed_endpoint(self):
+        value={'operation':'deploy','commit':'a'*40,'run_id':'123-1','public_host':'192.0.2.10'}
+        default=configure.validate_input(dict(value,allow_insecure_http=True))
+        self.assertEqual(default['base_url'],'https://192.0.2.10/monica')
+        self.assertFalse(default['allow_insecure_http'])
+        http=configure.validate_input(dict(value,public_scheme='http'))
+        self.assertEqual(http['base_url'],'http://192.0.2.10/monica')
+        self.assertEqual(http['curl_resolve'],'192.0.2.10:80:127.0.0.1')
+        self.assertEqual(http['tls_mode'],'plaintext-development')
+        self.assertIs(http['allow_insecure_http'],True)
+        with self.assertRaises(ValueError):configure.validate_input(dict(value,public_scheme='ftp'))
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);private=root/'private';private.mkdir()
+            with mock.patch.object(configure.os,'chown',create=True):
+                configure.configure(root,dict(value,public_scheme='http'))
+                (private/'installed').touch()
+                (private/'public-endpoint.json').write_text(json.dumps({'public_host':'192.0.2.10','public_scheme':'http'}))
+                (private/'config.json').chmod(0o600)
+                refreshed=configure.configure(root,dict(value,operation='bootstrap',public_scheme='https',public_host='different.example.test'))
+                self.assertEqual(refreshed['base_url'],'http://192.0.2.10/monica')
+            for path in private.iterdir():path.chmod(0o600)
+
     def test_nginx_dynamic_upstream_keeps_business_start_independent_of_relay_dns(self):
         remote=(HERE/'deploy-remote.sh').read_text()
         edge=remote.split('cat > "$sites/monica-edge.conf" <<EDGE',1)[1].split('\nEDGE',1)[0]
@@ -131,6 +173,30 @@ class ConfigurationTests(unittest.TestCase):
 
 @unittest.skipUnless(BASH,'Bash required')
 class ShellTests(unittest.TestCase):
+    def test_rendered_http_route_is_optin_and_upstream_tls_is_preserved(self):
+        source=(HERE/'deploy-remote.sh').read_text()
+        block='    cat > "$snippets/monica-http-block.conf"'+source.split('    cat > "$snippets/monica-http-block.conf"',1)[1].split('    if ! grep -Fxq',1)[0]
+        for scheme in ('https','http'):
+            with tempfile.TemporaryDirectory(prefix='monica-route-test-') as folder:
+                case=Path(folder);(case/'snippets').mkdir();(case/'sites').mkdir()
+                script='''set -euo pipefail
+case_dir=$1;public_scheme=$2;public_host=example.test
+if command -v cygpath >/dev/null;then case_dir=$(cygpath -u "$case_dir");fi
+snippets="$case_dir/snippets";sites="$case_dir/sites"
+'''+block
+                result=subprocess.run([BASH,'-c',script,'route-test',folder,scheme],capture_output=True,text=True)
+                self.assertEqual(result.returncode,0,result.stderr)
+                http=(case/'snippets/monica-http-block.conf').read_text()
+                if scheme=='https':self.assertEqual(http.count('return 404;'),2)
+                else:
+                    self.assertIn('include /etc/nginx/snippets/monica-routes.conf;',http)
+                    self.assertNotIn('return 404;',http)
+                routes=(case/'snippets/monica-routes.conf').read_text()
+                self.assertIn('proxy_pass https://monica_relay_backend/;',routes)
+                self.assertIn('proxy_ssl_verify on;',routes)
+                self.assertIn('proxy_ssl_name monica-relay;',routes)
+                self.assertIn('proxy_set_header Upgrade $http_upgrade;',routes)
+
     def test_shell_syntax(self):
         for name in ('deploy.sh','deploy-remote.sh','deploy-pg-init.sh','deploy-tls.sh'):
             result=subprocess.run([BASH,'-n',name],cwd=HERE,capture_output=True)
@@ -185,6 +251,7 @@ umask 077
 root=$1; recipient=$2; run_id=98765-1
 if command -v cygpath >/dev/null; then root=$(cygpath -u "$root");recipient=$(cygpath -u "$recipient");fi
 delivery="$root/delivery";mkdir -p "$root/private" "$delivery";chmod 700 "$root/private"
+python3() { "$TEST_PYTHON" "$@"; }
 cli() { printf '%s\n' 'Synthetic enrollment created; no credential output'; }
 docker() {
     [[ $1 == exec && $2 == monica-relay ]] || return 88
@@ -201,16 +268,21 @@ fail() { printf '%s\n' "$1" >&2;exit 1; }
             result=subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=synthetic-test','-keyout',str(key),'-out',str(cert)],capture_output=True)
             self.assertEqual(result.returncode,0,'Synthetic recipient creation failed')
             plain='{"agent_key":"SYNTHETIC_TMPFS_SECRET_NOT_FOR_LOGS"}'
-            env=dict(os.environ,SYNTHETIC_BOOTSTRAP=plain)
+            (case/'private').mkdir()
+            settings={'base_url':'http://192.0.2.10/monica','public_scheme':'http','allow_insecure_http':True,'tls_mode':'plaintext-development'}
+            (case/'private/input.json').write_text(json.dumps(settings))
+            import sys
+            env=dict(os.environ,SYNTHETIC_BOOTSTRAP=plain,TEST_PYTHON=sys.executable.replace('\\','/'))
             result=subprocess.run([BASH,'-c',script,'tmpfs-test',folder,str(cert)],env=env,text=True,capture_output=True)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertNotIn('SYNTHETIC_TMPFS_SECRET_NOT_FOR_LOGS',result.stdout+result.stderr)
-            self.assertEqual((case/'private/bootstrap-98765-1.json').read_text(),plain)
+            enriched=json.loads((case/'private/bootstrap-98765-1.json').read_text())
+            self.assertEqual(enriched,dict(json.loads(plain),**settings))
             self.assertTrue((case/'container-plaintext-removed').is_file())
             decrypted=case/'decrypted.json'
             result=subprocess.run([openssl,'cms','-decrypt','-binary','-inform','DER','-in',str(case/'delivery/bootstrap.enc'),'-inkey',str(key),'-out',str(decrypted)],capture_output=True)
             self.assertEqual(result.returncode,0,'Synthetic bootstrap CMS decryption failed')
-            self.assertEqual(decrypted.read_text(),plain)
+            self.assertEqual(json.loads(decrypted.read_text()),enriched)
 
     @unittest.skipUnless(BASH,'Bash required')
     def test_real_openssl_chain_cache_and_controlled_ca_repair_preserve_keys(self):

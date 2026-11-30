@@ -18,13 +18,19 @@ import java.util.concurrent.TimeUnit;
 final class RelayConfig {
     static final String PROTOCOL="monica.executor.v1";
     final String baseUrl,deviceId,credential,ca,packages;
+    final boolean allowInsecureHttp;
     RelayConfig(String baseUrl,String deviceId,String credential,String ca,String packages) throws Exception {
-        this.baseUrl=RelayEndpoint.normalize(baseUrl);this.deviceId=deviceId;this.credential=credential;this.ca=ca.trim();this.packages=packages;
+        this(baseUrl,deviceId,credential,ca,packages,false);
+    }
+    RelayConfig(String baseUrl,String deviceId,String credential,String ca,String packages,boolean allowInsecureHttp) throws Exception {
+        this.baseUrl=RelayEndpoint.normalize(baseUrl,allowInsecureHttp);this.deviceId=deviceId;this.credential=credential;this.ca=ca.trim();this.packages=packages;this.allowInsecureHttp=allowInsecureHttp;
+        RelayEndpoint.checkCa(this.baseUrl,this.ca);
         if(!packages.matches("[A-Za-z0-9_.,\\s]+"))throw new IllegalArgumentException("允许App列表格式不正确");
     }
     boolean permits(String pkg) { for(String p:packages.split("[,\\s]+"))if(p.equals(pkg))return true;return false; }
     OkHttpClient client() throws Exception {
         OkHttpClient.Builder builder=new OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS).writeTimeout(30,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).pingInterval(25,TimeUnit.SECONDS);
+        builder.addInterceptor(chain->{RelayEndpoint.checkRequest(baseUrl,allowInsecureHttp,chain.request().url().isHttps());return chain.proceed(chain.request());});
         if(!ca.isEmpty()) {
             byte[] bytes=ca.startsWith("-----BEGIN")?ca.getBytes(StandardCharsets.US_ASCII):Base64.decode(ca,Base64.DEFAULT);
             java.security.cert.Certificate certificate=CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(bytes));((X509Certificate)certificate).checkValidity();
@@ -33,7 +39,7 @@ final class RelayConfig {
         }
         return builder.build();
     }
-    JSONObject json() { return Json.obj("base_url",baseUrl,"device_id",deviceId,"credential",credential,"ca",ca,"packages",packages); }
+    JSONObject json() { return Json.obj("base_url",baseUrl,"device_id",deviceId,"credential",credential,"ca",ca,"packages",packages,"allow_insecure_http",allowInsecureHttp); }
     void save(Context context) throws Exception {
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key());String body=Base64.encodeToString(cipher.doFinal(json().toString().getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP);
         if(!context.getSharedPreferences("relay",0).edit().putString("ciphertext",body).putString("iv",Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP)).commit())throw new IOException("无法保存设备凭据");
@@ -41,7 +47,7 @@ final class RelayConfig {
     static RelayConfig load(Context context) throws Exception {
         android.content.SharedPreferences prefs=context.getSharedPreferences("relay",0);String raw=prefs.getString("ciphertext",null);if(raw==null)return null;
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(prefs.getString("iv",""),Base64.DEFAULT)));
-        JSONObject v=RelayJson.parse(new String(cipher.doFinal(Base64.decode(raw,Base64.DEFAULT)),StandardCharsets.UTF_8));return new RelayConfig(v.getString("base_url"),v.getString("device_id"),v.getString("credential"),v.getString("ca"),v.getString("packages"));
+        JSONObject v=RelayJson.parse(new String(cipher.doFinal(Base64.decode(raw,Base64.DEFAULT)),StandardCharsets.UTF_8));Object mode=v.opt("allow_insecure_http");if(mode!=null&&!(mode instanceof Boolean))throw new IOException("HTTP测试配置格式不正确");return new RelayConfig(v.getString("base_url"),v.getString("device_id"),v.getString("credential"),v.getString("ca"),v.getString("packages"),Boolean.TRUE.equals(mode));
     }
     private static javax.crypto.SecretKey key() throws Exception {
         KeyStore store=KeyStore.getInstance("AndroidKeyStore");store.load(null);String alias="monica-device-relay-v1";

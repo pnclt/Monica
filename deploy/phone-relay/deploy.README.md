@@ -27,7 +27,8 @@ operation should remain `deploy`; `bootstrap` only refreshes five-minute pairing
 
 Required repository secrets are `SERVER_HOST` and `SERVER_SSH_KEY`. Optional
 variables are `SERVER_USER` (root), `SERVER_PORT` (22), `MONICA_PUBLIC_HOST` (host
-parsed from SERVER_HOST) and `SERVER_KNOWN_HOSTS` (or the same-named secret).
+parsed from SERVER_HOST), `MONICA_PUBLIC_SCHEME` (`https` by default, explicit
+`http` for owner-selected development), and `SERVER_KNOWN_HOSTS` (or the same-named secret).
 The existing `MONICA_BOOTSTRAP_RECIPIENT` variable must be a valid public X509
 RSA encryption certificate. Private recipient/SSH/CA keys are never uploaded.
 SSH uses strict pinned known_hosts when configured; without it the first contact
@@ -63,6 +64,32 @@ the owner can independently verify and pin it for later runs.
   Existing port 80/business routes remain. One marked include is appended to
   `badminton-routes.conf` to reject HTTP `/monica` and `/monica/` with 404, so
   plaintext credentials cannot be forwarded into the other application.
+
+## Explicit HTTP development mode
+
+Set repository variable `MONICA_PUBLIC_SCHEME=http` and run an ordinary `deploy`
+operation to enable HTTP/WS for the existing port-80 `/monica` routes. The same
+dedicated snippet then includes the Monica proxy routes instead of returning
+404; every other existing business route is preserved. Prefix stripping and
+WebSocket Upgrade remain active, and Nginx still verifies the separate native
+HTTPS/WSS upstream CA and SAN. Relay TLS enforcement is unchanged and forwarded
+scheme headers are not trusted. HTTPS remains the default; switching the variable
+back to `https` and deploying restores the HTTP 404 guard.
+
+HTTP/WS has no transport encryption: credentials, notifications and screenshots
+traverse the public connection in plaintext. This mode requires explicit client
+opt-in (`allow_insecure_http=true` on Android; Agent client flag
+`allow_insecure_http=True`, `--allow-insecure-http`, or
+`MONICA_ALLOW_INSECURE_HTTP=1`). It does not need an edge CA for pairing and never
+follows an automatic HTTPS downgrade. Deployment metadata and encrypted bootstrap
+include the selected `base_url`, `public_scheme`, `allow_insecure_http` and
+`tls_mode=plaintext-development`. Internal TLS certificates remain in use.
+
+Bootstrap-only refresh reuses the last successfully installed endpoint even if
+the current repository scheme/host variables differ. A variable change needs an
+ordinary deploy before a refresh can advertise it. Ordinary updates retain the
+existing bootstrap-created marker; request a separate bootstrap-only refresh
+when a new five-minute pairing code is needed.
 
 With no supplied public domain/certificate, this creates a **development private
 CA**, not a publicly trusted certificate. CAs last 3650 days, leaf certificates
@@ -148,7 +175,7 @@ openssl cms -decrypt -binary -inform DER -in bootstrap.enc -inkey OWNER_PRIVATE_
 If pairing expired while preparing the phone, set request operation to
 `bootstrap`, change request_id, review and push that request. It does not rebuild
 images, touch Nginx, or rotate the existing phone identity until a new code is
-actually claimed. Phone UI pairing, real HTTPS/WSS/native action tests and a
+actually claimed. Phone UI pairing, real selected-transport/native action tests and a
 separate persistent Agent worker remain distinct acceptance steps. A deployed
 Relay alone does not run an unattended Agent or scheduling system.
 

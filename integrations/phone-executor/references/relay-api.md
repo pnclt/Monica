@@ -10,7 +10,9 @@ Use an Agent credential in `MONICA_RELAY_AGENT_TOKEN` or a private file selected
 
 `MONICA_RELAY_URL` is the HTTPS origin or deployment prefix, without trailing `/v1`. `MONICA_DEVICE_ID` explicitly selects the device. Secrets are never accepted as CLI argument values or URL fields. Account scope comes from authenticated identity, not the request body.
 
-Set `MONICA_RELAY_CA_FILE` or `--ca-file` for an owner CA. Certificate-chain and hostname validation stay active. `--allow-local-http` only permits loopback mock tests. `MONICA_RELAY_DIRECT=1` / `--direct` explicitly disables environment proxies without weakening TLS.
+Set `MONICA_RELAY_CA_FILE` or `--ca-file` for an owner CA. Certificate-chain and hostname validation stay active. `MONICA_RELAY_DIRECT=1` / `--direct` explicitly disables environment proxies without weakening TLS.
+
+For an explicitly authorized HTTP deployment, use `--allow-insecure-http` before the subcommand or set exactly `MONICA_ALLOW_INSECURE_HTTP=1`; values such as `true` or `0` do not enable it. Python callers opt in with `Client(base, token, device, allow_insecure_http=True)`. No HTTP mode is inferred from the URL alone. HTTP transmits bearer credentials and all payloads in plaintext, without TLS server authentication. A CA file cannot protect HTTP: remove `MONICA_RELAY_CA_FILE`/`--ca-file`, otherwise construction fails. The narrower legacy `--allow-local-http` still enables loopback tests only. Base prefixes such as `/monica` are preserved, redirects remain rejected, and mutations are never retried. This explicit transport exception does not change command fields, grants or device-side safeguards; the phone/Relay must separately be configured for the same transport.
 
 ## Agent endpoints
 

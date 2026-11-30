@@ -25,8 +25,14 @@ def validate_input(value):
             raise ValueError('Invalid public host')
         value['san'] = 'DNS:' + host
         url_host = host
-    value['base_url'] = 'https://' + url_host + '/monica'
-    value['curl_resolve'] = url_host + ':443:127.0.0.1'
+    scheme = value.get('public_scheme', 'https')
+    if scheme not in ('http', 'https'):
+        raise ValueError('Invalid public scheme')
+    value['public_scheme'] = scheme
+    value['allow_insecure_http'] = scheme == 'http'
+    value['tls_mode'] = 'plaintext-development' if scheme == 'http' else 'development-private-ca'
+    value['base_url'] = scheme + '://' + url_host + '/monica'
+    value['curl_resolve'] = url_host + (':80:127.0.0.1' if scheme == 'http' else ':443:127.0.0.1')
     return value
 
 
@@ -38,8 +44,26 @@ def write_private(path, text, owner=False):
 
 
 def configure(root, inputs):
-    value = validate_input(inputs)
     private = root / 'private'
+    endpoint = private / 'public-endpoint.json'
+    previous_input = private / 'input.json'
+    # Migrate a successful pre-scheme installation before a new (possibly
+    # failing) deploy replaces input.json. Never advertise its pending endpoint.
+    if (private / 'installed').exists() and not endpoint.exists() and previous_input.exists():
+        previous = json.loads(previous_input.read_text(encoding='utf8'))
+        legacy = validate_input(dict(inputs, public_host=previous['public_host'],
+                                     public_scheme=previous.get('public_scheme', 'https')))
+        temporary = private / 'public-endpoint.json.new'
+        write_private(temporary, json.dumps({key: legacy[key] for key in ('public_host', 'public_scheme')}))
+        os.replace(str(temporary), str(endpoint))
+    # Enrollment refresh reports the installed endpoint rather than a variable
+    # change which has not actually reconfigured the public reverse proxy.
+    if inputs.get('operation') == 'bootstrap' and (private / 'installed').exists():
+        prior = endpoint if endpoint.exists() else private / 'input.json'
+        installed = json.loads(prior.read_text(encoding='utf8'))
+        inputs['public_host'] = installed['public_host']
+        inputs['public_scheme'] = installed.get('public_scheme', 'https')
+    value = validate_input(inputs)
     password_file = private / 'app-password'
     for name in ('app-password', 'admin-password'):
         secret_file = private / name
