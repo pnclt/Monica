@@ -1,10 +1,12 @@
 # 手机执行器与私有云 Relay 联调验收
 
-日期：2026-11-30。协议：`monica.executor.v1`，integration baseline 1。当前状态：**Pixel 6 的 LAN 视觉与控制链路已通过，ECS `/monica` 部署进行中**。真实新微信通知、长时后台和公网链路仍待验收。
+日期：2026-11-30。协议：`monica.executor.v1`，integration baseline 1。当前状态：**Pixel 6 的 LAN 视觉与控制链路已通过；ECS 公网 HTTP 部署、健康检查及 Agent 鉴权已通过**。手机当前没有默认网络，云配对、WS、截图/操作和通知仍待连网后验收，完整公网链路尚未通过；此前 443 诊断只保留为历史记录。
 
 本轮已实现服务端、手机网络执行器和外部 Agent Skill，不再只是规划。开发 Relay 使用真实 PostgreSQL 17.12 和私有网络 HTTPS/WSS，客户端显式信任开发 CA，并继续校验证书与主机名。没有使用 SQLite 代替服务端数据库，也没有将模拟设备回执计为手机操作成功。
 
 ## 1. 实际链路与职责
+
+下图为默认 HTTPS/WSS 路径；本次 ECS 的显式 HTTP/WS 配置与明文边界见第 5 节。默认 TLS 行为没有被取消。
 
 ```mermaid
 flowchart LR
@@ -18,7 +20,7 @@ flowchart LR
 | 部分 | 本轮实现 | 运行边界 |
 |---|---|---|
 | 外部 Agent 接入 | Skill、标准库 HTTP 客户端、能力发现、事件游标、租约、命令构建/等待/取消、认证图片下载 | 模型、规划及业务调度由调用方负责；本轮不提供常驻 Agent worker |
-| Relay | REST/WSS、一次性配对、Agent/Device 独立身份、App/能力授权、租约/fence、PostgreSQL 命令与事件、图片访问控制 | 当前一个 ASGI 进程；不执行模型、不通过 ADB 控制手机 |
+| Relay | REST/WS(S)、一次性配对、Agent/Device 独立身份、App/能力授权、租约/fence、PostgreSQL 命令与事件、图片访问控制 | 当前一个 ASGI 进程；不执行模型、不通过 ADB 控制手机 |
 | Android 执行器 | 用户启动的出站连接、加密凭据、通知 outbox、命令 ledger、OCR/OpenCV、原生截图/手势/输入、停止与失效检查 | 不运行模型或任务规划；权限、解锁与本地 App 范围仍约束执行 |
 
 统一依据为 [v1 契约](../contracts/phone-executor/v1/CONTRACT.md)、[命令 Schema](../contracts/phone-executor/v1/command.schema.json) 和 [协议 Schema](../contracts/phone-executor/v1/protocol.json)。手机实际声明的 `commands` 再与 Agent 授权相交；不能把代码中存在的名称当成在线设备已支持的能力。页面规则网络导入目前未加入手机声明的能力。
@@ -30,10 +32,10 @@ flowchart LR
 | 层级 | 结果 | 覆盖与证据边界 |
 |---|---|---|
 | Relay 服务端回归 | 14 项通过 | 真实 PostgreSQL 隔离测试 schema；认证/授权、并发租约、重复与过期命令、回执、事件 ACK/游标、图片与权限缩减等。模块内 HTTP/WS 测试不等于真实 TLS 或手机效果 |
-| Skill HTTP 客户端 | 20 项通过 | 冻结契约、观察来源与租约、严格 JSON、单次提交、仅 GET 等待、错误脱敏、身份/CA/主机名校验；覆盖 `/monica` 前缀的全部 REST/图片路由、拒绝重定向及冲突错误码保留。前缀 harness 不等于 ECS 实测 |
+| Skill HTTP 客户端 | 23 项通过 | 冻结契约、来源与租约、单次提交、错误脱敏、TLS 校验；覆盖 `/monica` 全部 REST/图片路由、冲突码、显式 HTTP opt-in/默认拒绝、HTTP 与 CA 冲突、拒绝重定向及不重试。前缀 harness 不等于 ECS 实测 |
 | Skill 官方校验 | 通过 | `skill-creator` 的 `quick_validate.py` 校验包结构与元数据；不是部署验收 |
 | 根目录工具/契约回归 | 25 项通过 | 协议与客户端等跨模块工具检查；不是 25 次 Android 操作 |
-| 手机 host 回归 | 通过 | 12 项严格 JSON/规范化、19 项并发/停止/绑定/清理检查；另有根地址、HTTP/WSS 前缀保留和 14 种非法地址拒绝检查。不是 Android 系统回调实测 |
+| 手机 host 回归 | 通过 | 12 项严格 JSON/规范化、19 项并发/停止/绑定/清理检查；另有根地址、HTTP/WS 与 HTTPS/WSS 前缀保留和 23 种非法端点案例。不是 Android 系统回调实测 |
 | 历史视觉回归 | 59 项通过 | 既有视觉组件兼容性检查，不代替本轮真机或公网验证 |
 | 真实 TLS 客户端发现 | 通过 | 使用 Skill 客户端与可信开发 CA 请求真实 Relay 的设备和能力接口；设备离线时返回 `online=false`、空命令列表，没有虚构能力 |
 | 双模拟设备网络并发 | 通过 | 两个模拟设备连接实际 TLS Relay 与 PostgreSQL，验证独立设备通道、并发及身份隔离；**不是两台真实手机并发** |
@@ -79,20 +81,44 @@ flowchart LR
 
 服务端安装、真实 PostgreSQL、TLS、管理员配对/撤销和 Linux VPS 的具体命令见 [Relay README](../services/phone-relay/README.md)。依赖使用锁定文件；管理员生成的配对码、Agent key、DSN 和私钥只写私密配置，不放源码、终端日志或公开附件。本报告不链接本机私密证据目录。
 
-ECS 部署已获授权并正在实施：已检查 2 核／2 GB 机器上的现有 Docker 与 80/443 服务，正在核对容器 Nginx，将 Relay 接入 `/monica`。这是部署进度，尚不是公网链路验收结果；后续由主集成 Agent 更新。
+### ECS HTTP/WS 部署与公共入口
 
-手机编译、初始化权限与 0.6.0 配对界面见 [Android 执行器说明](../apps/mobile-agent/README.md#060-relay-integration)。运行时使用手机主动连接，无手机入站 HTTP 控制接口。ADB 可用于开发安装/回读证据，不属于在线命令的执行链路。
+用户明确选择本次公网使用 HTTP/WS。[HTTP 部署 workflow 46334675694](https://github.com/pnclt/Monica/actions/runs/46334675694)已成功，源 commit 为 `458e4e4879bd9977ba79468d8b70a6f6651663a7`。公网 `GET /monica/health` 返回 HTTP 200 与正确协议；有效 Agent key 可以读取 devices/capabilities，无凭据和错误 key 均返回 HTTP 401。尚未云配对的手机如实显示 `online=false`、`commands=[]`。
+
+服务端部署配置为 `MONICA_PUBLIC_SCHEME=http`；手机勾选允许 HTTP 明文连接；客户端设置 `MONICA_ALLOW_INSECURE_HTTP=1`（或 `--allow-insecure-http`）并清除 CA 配置。[配对交付 workflow 46335116036](https://github.com/pnclt/Monica/actions/runs/46335116036)也已成功，生成 HTTP 元数据与 CMS 加密配对交付；不在报告公开配对明文。随后恢复常规 deploy 默认动作，最新源 `3b58a71` 的[部署 workflow 46335522846](https://github.com/pnclt/Monica/actions/runs/46335522846)仍在进行，不改变前述 HTTP 入口已经实测通过的事实。
+
+本次配置链路为外部 Agent/手机 → **公网 HTTP/WS** → 容器 Nginx `/monica` → **独立可信内部 TLS** → Relay/PostgreSQL 17。HTTP/WS 公网段会明文传输凭据、通知、指令与图片；Nginx 到 Relay 的内部 TLS 不加密公网这一段。HTTPS/WSS 仍是默认值，只有各组件显式启用 HTTP 才接受该例外。
+
+手机已安装 HTTP 适配 APK **0.6.1 / code 7**，SHA256 `48bbb0ef65c21eacdd9ad6e7499788914a4d9460fc28b23dd000f2d2ed80c6ee`。这只证明构建安装完成，不代表手机已云配对或执行云端动作；第 3 节的 LAN 结果仍对应其记录的 0.6.0 APK。
+
+手机一次 UI 配对失败后，诊断发现 Wi-Fi 开关虽已开启，但系统没有默认网络，`nc` 返回 `Network is unreachable`。这次失败不能用作 HTTP 配对代码成功或失败的证据。已请用户连接 Wi-Fi；取得默认网络后再验收云配对和操作，不将服务端在线等同于手机上线。
+
+历史内部测试：[TLS 部署 workflow 46293532114](https://github.com/pnclt/Monica/actions/runs/46293532114)基于 `2eab7fabecae92c4a26edb4fee4b97ed2e654ce2` 成功，在 2 核／2 GB ECS 上验证了 PostgreSQL 17、内部 TLS、私有 CA/SAN、Nginx `/monica` 及 WSS 配置与本机探测；当时的 HTTP 80 前缀阻断属于旧 TLS 模式。[诊断 workflow 46294370046](https://github.com/pnclt/Monica/actions/runs/46294370046)也成功，当时外部 80 可达而 443 超时，未据此确定安全组是原因。**443 不再是本次 HTTP/WS 验收的前置条件**。
+
+| 公共入口验收项 | 当前结果 |
+|---|---|
+| HTTP 部署 `46334675694` | 成功；后续常规部署 `46335522846` 进行中 |
+| 公网 `GET /monica/health` | HTTP 200，协议正确 |
+| 公网 Agent devices/capabilities 与鉴权 | 有效 key 读取成功；无凭据/错误 key 均 HTTP 401 |
+| HTTP 配对元数据与加密交付 `46335116036` | 成功；配对内容未公开 |
+| `/monica` WS 升级与手机连接 | HTTP/WS 适配已实现；公网手机 WS 尚未验收 |
+| 0.6.1 手机显式 HTTP 配置与云配对 | APK 已安装；无默认网络，待手机连网后复测。当前 `online=false`、`commands=[]` |
+| 公网截图、原生操作、通知上行 | 未验收；完整链路仍未通过 |
+
+手机编译、初始化权限与配对界面见 [Android 执行器说明](../apps/mobile-agent/README.md)。运行时使用手机主动连接，无手机入站 HTTP 控制接口。ADB 可用于开发安装/回读证据，不属于在线命令的执行链路。
 
 调用方按 [Skill](../integrations/phone-executor/SKILL.md) 和[完整调用示例](../integrations/phone-executor/references/workflow.md)配置：
 
 ```text
-MONICA_RELAY_URL=https://your-relay.example.com/monica
+MONICA_RELAY_URL=http://your-relay.example.com/monica
 MONICA_DEVICE_ID=your-device-id
 MONICA_RELAY_AGENT_TOKEN_FILE=/private/agent-key.json
-MONICA_RELAY_CA_FILE=/private/owner-ca.pem
+MONICA_ALLOW_INSECURE_HTTP=1
 ```
 
-这些是环境配置示意；无反向代理前缀时使用 HTTPS 根地址，有前缀时不额外添加 `/v1`。文件中保管实际密钥，不把密钥写进命令参数。使用公网可信 CA 时可省略 `MONICA_RELAY_CA_FILE`，不得关闭证书或主机名验证。首次调用先执行 `devices` 和 `capabilities`，再取得目标 App 租约、观察、构建并保存单条命令、提交一次、查询同 ID 回执。续租只能延长仍有效的租约；过期后必须重新取得租约和页面证据。
+以上为本次 HTTP 测试配置示意：必须清除 `MONICA_RELAY_CA_FILE` 和 `--ca-file`，客户端会拒绝 HTTP 与 CA 混用。环境开关只接受精确值 `1`，或在子命令前加 `--allow-insecure-http`；没有显式开启时仍拒绝 HTTP。默认 HTTPS 部署保留证书/主机名校验，可使用可信公共 CA 或显式私有 CA，不能关闭验证来代替选定传输模式。
+
+有部署前缀时不额外添加 `/v1`。文件中保管实际密钥，不把密钥写进命令参数。首次调用先执行 `devices` 和 `capabilities`，再取得目标 App 租约、观察、构建并保存单条命令、提交一次、查询同 ID 回执。续租只能延长仍有效的租约；过期后必须重新取得租约和页面证据。两种传输都不跟随重定向或自动重试有副作用指令。
 
 可重复的模块检查入口：
 
@@ -111,7 +137,7 @@ python -m unittest discover -s integrations/phone-executor/tests -p test_client.
 
 ## 6. 尚未验收与后续工作
 
-- ECS `/monica` 部署和公网验收进行中；仍需核对容器 Nginx 转发、证书、鉴权及手机跨网络链路，不能以 LAN 结果替代。
+- ECS `/monica` 公网 HTTP 健康与 Agent 鉴权已通过；当前需手机先取得默认网络，再验收云配对/WS、截图与操作、通知完整链路。常规部署 `46335522846` 的最终状态也待确认，不能以服务端结果或 LAN 结果替代手机公网验收。
 - Pixel 6 之外的机型、厂商后台限制、长时熄屏/后台/网络切换和重启存活。当前锁屏时拒绝 UI 操作。
 - 真实新微信通知的完整传输和业务触发；既有消息/通知更新不得当成新消息重放。
 - 外部 Agent 常驻 worker、模型接入、长期记忆、业务规划和定时任务调度。Relay 与桌面对话本身不提供无人值守业务执行。

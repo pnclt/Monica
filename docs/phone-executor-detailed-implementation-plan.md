@@ -4,6 +4,8 @@
 
 总方向见[架构规划](cloud-agent-phone-executor-plan.md)，鉴权独立详见[鉴权与权限设计](phone-executor-auth-design.md)。0.6.0已实现Relay、设备网络控制与真实API的Skill客户端；云端自主Agent worker和任务调度仍属后续阶段。下文是实施基线及后续拆分，字段/状态与[冻结契约](../contracts/phone-executor/v1/CONTRACT.md)冲突时以契约为准。
 
+0.6.1 增加用户明确选择的 HTTP/WS 测试连接：ECS `/monica` 路由、手机绑定和客户端均需显式配置。默认仍为 HTTPS/WSS；公网 HTTP 段无传输加密，内部代理到 Relay 保留 TLS。当前部署和真机结果见验收记录，不能把下文后续阶段视为已经完成。
+
 ## 1. 本轮设计决策
 
 | 项目 | 采用方案 |

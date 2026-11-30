@@ -2,9 +2,9 @@
 
 Monica 的整体项目仓库。当前主线是外部 Agent、私有云 Relay 和 Android 手机执行器；同时保留手机通知采集、系统界面设备桥、端侧视觉基线、页面学习核心和本机会话测试原型。
 
-最新方向：**外部 Agent → 私有云 Relay → Android 手机执行器**。手机负责通知/页面数据采集、OCR/OpenCV和原生操作，不运行模型或任务规划；规划、上下文、记忆及调度交给外部 Agent。手机主动建立 HTTPS/WSS 连接，日常执行不经 ADB。Relay 本身也不运行模型或定时任务 worker。
+最新方向：**外部 Agent → 私有云 Relay → Android 手机执行器**。手机负责通知/页面数据采集、OCR/OpenCV和原生操作，不运行模型或任务规划；规划、上下文、记忆及调度交给外部 Agent。手机主动建立网络连接，日常执行不经 ADB。默认使用 HTTPS/WSS；用户指定的 HTTP/WS 测试入口需要部署、手机和客户端分别显式启用，数据无传输加密。Relay 本身也不运行模型或定时任务 worker。
 
-0.6.0已实现 Relay、设备配对、鉴权、网络指令与 Skill 客户端。真实 PostgreSQL＋LAN TLS/WSS 链路已在 Pixel 6 跑通截图、原生点击/滑动/中文输入、微信首页/聊天页只读识别，以及重复/过期/旧帧拒绝、停止后新租约恢复；合成 Android 通知的断线缓存与重连去重也已通过。双模拟设备的实际 TLS 并发已通过，尚非双真机。当前 USB 仍物理连接，本轮不是拔线验收；真实新微信通知尚未验收。已授权的 ECS `/monica` 部署正在进行，公网链路待复验。具体证据和边界见[Relay 联调验收记录](docs/phone-executor-relay-validation.md)。迁移分工见[执行器方案](docs/cloud-agent-phone-executor-plan.md)、[模块实现计划](docs/phone-executor-detailed-implementation-plan.md)和[鉴权设计](docs/phone-executor-auth-design.md)。此前[手机自主Agent规划](docs/mobile-agent-implementation-plan.md)和[案例对比](docs/mobile-agent-open-source-comparison.md)保留为历史与技术参考；历史计划中的“尚未实现”以本次验收记录为准。
+当前版本0.6.1，已实现 Relay、设备配对、鉴权、网络指令与 Skill 客户端，并新增显式 HTTP/WS 测试模式。此前0.6.0在真实 PostgreSQL＋LAN TLS/WSS 上跑通 Pixel 6 截图、原生点击/滑动/中文输入、微信首页/聊天页只读识别，以及重复/过期/旧帧拒绝、停止后新租约恢复；合成 Android 通知的断线缓存与重连去重也已通过。双模拟设备的实际 TLS 并发已通过，尚非双真机。ECS `/monica` 已按用户选择部署 HTTP/WS，公网健康检查及 Agent 鉴权通过；手机当前未联网，云配对及公网原生操作仍待验收。USB 仍物理连接，本轮不是拔线验收；真实新微信通知尚未验收。具体证据和边界见[Relay 联调验收记录](docs/phone-executor-relay-validation.md)。迁移分工见[执行器方案](docs/cloud-agent-phone-executor-plan.md)、[模块实现计划](docs/phone-executor-detailed-implementation-plan.md)和[鉴权设计](docs/phone-executor-auth-design.md)。此前[手机自主Agent规划](docs/mobile-agent-implementation-plan.md)和[案例对比](docs/mobile-agent-open-source-comparison.md)保留为历史与技术参考；历史计划中的“尚未实现”以本次验收记录为准。
 
 ## 开发与接入入口
 
@@ -16,7 +16,7 @@ Monica 的整体项目仓库。当前主线是外部 Agent、私有云 Relay 和
 | 统一协议 | [v1 契约](contracts/phone-executor/v1/CONTRACT.md)、[命令 Schema](contracts/phone-executor/v1/command.schema.json)、[协议 Schema](contracts/phone-executor/v1/protocol.json) | 冻结 `monica.executor.v1` 线格式、权限与状态含义 |
 | 验收边界 | [本轮验证记录](docs/phone-executor-relay-validation.md) | 区分单元/契约测试、模拟设备和真机证据 |
 
-先部署带 TLS 的 Relay 并创建限定权限的配对信息，再在手机上配对、开启连接；外部 Agent 使用自己的凭据通过 Skill 调用。截图/操作需要有效租约和当前页面证据。已入队或已提交 Android 不等于业务成功，超时后查询原命令，不自动重复点击。ECS 部署、公网链路、长时后台运行和真实新微信通知尚未完成验收；外部 Agent worker 与业务调度需要另外部署。
+先部署 Relay 并创建限定权限的配对信息，再在手机上配对、开启连接；外部 Agent 使用自己的凭据通过 Skill 调用。默认 TLS，HTTP 测试配置见各组件说明。截图/操作需要有效租约和当前页面证据。已入队或已提交 Android 不等于业务成功，超时后查询原命令，不自动重复点击。公网链路、长时后台运行和真实新微信通知的实际验收状态见[验证记录](docs/phone-executor-relay-validation.md)；外部 Agent worker 与业务调度需要另外部署。
 
 ## 目录
 
@@ -44,7 +44,7 @@ Monica/
 
 ## 当前可用
 
-当前0.6.0执行器已合并通知采集、视觉/控制和 Relay 网络通道，外部Agent接入包见[phone-executor Skill](integrations/phone-executor/SKILL.md)。以下保留已有组件能力和历史原型记录；电脑版助手及0.2–0.4手机任务循环不在当前手机执行路径中。各阶段历史结果不代替[本轮联网验收](docs/phone-executor-relay-validation.md)。
+当前0.6.1执行器已合并通知采集、视觉/控制和 Relay 网络通道，外部Agent接入包见[phone-executor Skill](integrations/phone-executor/SKILL.md)。以下保留已有组件能力和历史原型记录；电脑版助手及0.2–0.4手机任务循环不在当前手机执行路径中。各阶段历史结果不代替[本轮联网验收](docs/phone-executor-relay-validation.md)。
 
 - 选择要监控的 Android App，通过系统通知回调接收事件。
 - 记录本地 JSONL 日志，可选择是否包含通知标题和正文。
