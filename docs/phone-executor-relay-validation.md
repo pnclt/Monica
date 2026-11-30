@@ -85,11 +85,17 @@ flowchart LR
 
 用户明确选择本次公网使用 HTTP/WS。[HTTP 部署 workflow 46334675694](https://github.com/pnclt/Monica/actions/runs/46334675694)已成功，源 commit 为 `458e4e4879bd9977ba79468d8b70a6f6651663a7`。公网 `GET /monica/health` 返回 HTTP 200 与正确协议；有效 Agent key 可以读取 devices/capabilities，无凭据和错误 key 均返回 HTTP 401。尚未云配对的手机如实显示 `online=false`、`commands=[]`。
 
-服务端部署配置为 `MONICA_PUBLIC_SCHEME=http`；手机勾选允许 HTTP 明文连接；客户端设置 `MONICA_ALLOW_INSECURE_HTTP=1`（或 `--allow-insecure-http`）并清除 CA 配置。[配对交付 workflow 46335116036](https://github.com/pnclt/Monica/actions/runs/46335116036)也已成功，生成 HTTP 元数据与 CMS 加密配对交付；不在报告公开配对明文。随后恢复常规 deploy 默认动作，最新源 `3b58a71` 的[部署 workflow 46335522846](https://github.com/pnclt/Monica/actions/runs/46335522846)仍在进行，不改变前述 HTTP 入口已经实测通过的事实。
+服务端部署配置为 `MONICA_PUBLIC_SCHEME=http`；手机勾选允许 HTTP 明文连接；客户端设置 `MONICA_ALLOW_INSECURE_HTTP=1`（或 `--allow-insecure-http`）并清除 CA 配置。[配对交付 workflow 46335116036](https://github.com/pnclt/Monica/actions/runs/46335116036)也已成功，生成 HTTP 元数据与 CMS 加密配对交付；不在报告公开配对明文。
+
+最新[部署 workflow 46337504454](https://github.com/pnclt/Monica/actions/runs/46337504454)成功，已部署源 `185285158fe9edaa21cecd85c5ec5a936f6c4c9b`。真实核对了三镜像的配置摘要、linux/amd64 与 rootfs、PostgreSQL 应用角色、非 root Relay 原生 TLS 和 Nginx HTTP 入口；交付元数据确认 `public_scheme=http`、`tls_mode=plaintext-development`，保留原 CA 和既有 Agent 身份。随后再次通过公网 HTTP 健康与鉴权检查。
+
+此前[部署 workflow 46335522846](https://github.com/pnclt/Monica/actions/runs/46335522846)在整包镜像传输期间达到 25 分钟上限而取消，尚未进入远端配置阶段；原服务保持可用。现已加入基础镜像精确缓存校验，只有 Python/PostgreSQL 两者的摘要、架构、OS 和 rootfs 全部匹配才传普通 Relay-only 归档，异常则回退完整包，最终仍校验三镜像。本轮真实缓存命中：完整归档 187,421,892 bytes，实际传输 53,007,470 bytes，减少约 71.7%；开始传输至远端最终镜像校验约 50 秒。归档仍含 Relay 所需基础层；该单次结果不代表稳定网络吞吐，也不是手机操作耗时。8 项相关本地缓存回归覆盖失配、缺失、大小限制和最终校验竞态；ECS 真实验证覆盖此次命中路径。
+
+电脑上的本地开发 Relay 已关闭，随后公网 HTTP 查询与鉴权仍正常。公网 `/monica/v1/device/connect` 的实际 WS 握手在缺少设备凭据、错误设备凭据、Agent key 错用于设备通道时均返回 HTTP 401。这证明公开入口的拒绝路径，**不代替手机成功建立 WS 的验收**。
 
 本次配置链路为外部 Agent/手机 → **公网 HTTP/WS** → 容器 Nginx `/monica` → **独立可信内部 TLS** → Relay/PostgreSQL 17。HTTP/WS 公网段会明文传输凭据、通知、指令与图片；Nginx 到 Relay 的内部 TLS 不加密公网这一段。HTTPS/WSS 仍是默认值，只有各组件显式启用 HTTP 才接受该例外。
 
-手机已安装 HTTP 适配 APK **0.6.1 / code 7**，SHA256 `48bbb0ef65c21eacdd9ad6e7499788914a4d9460fc28b23dd000f2d2ed80c6ee`。这只证明构建安装完成，不代表手机已云配对或执行云端动作；第 3 节的 LAN 结果仍对应其记录的 0.6.0 APK。
+手机已安装 HTTP 适配 APK **0.6.1 / code 7**，SHA256 `48bbb0ef65c21eacdd9ad6e7499788914a4d9460fc28b23dd000f2d2ed80c6ee`，读取手机实际 APK 后的哈希与构建产物一致。这不代表手机已云配对或执行云端动作；第 3 节的 LAN 结果仍对应其记录的 0.6.0 APK。
 
 手机一次 UI 配对失败后，诊断发现 Wi-Fi 开关虽已开启，但系统没有默认网络，`nc` 返回 `Network is unreachable`。这次失败不能用作 HTTP 配对代码成功或失败的证据。已请用户连接 Wi-Fi；取得默认网络后再验收云配对和操作，不将服务端在线等同于手机上线。
 
@@ -97,10 +103,11 @@ flowchart LR
 
 | 公共入口验收项 | 当前结果 |
 |---|---|
-| HTTP 部署 `46334675694` | 成功；后续常规部署 `46335522846` 进行中 |
+| HTTP 部署与最终镜像验证 | `46337504454` 成功，源 `1852851`；此前整包更新超时另列记录 |
 | 公网 `GET /monica/health` | HTTP 200，协议正确 |
 | 公网 Agent devices/capabilities 与鉴权 | 有效 key 读取成功；无凭据/错误 key 均 HTTP 401 |
 | HTTP 配对元数据与加密交付 `46335116036` | 成功；配对内容未公开 |
+| 公网 WS 认证拒绝路径 | 缺少/错误设备凭据、Agent key 错用于设备通道均 HTTP 401 |
 | `/monica` WS 升级与手机连接 | HTTP/WS 适配已实现；公网手机 WS 尚未验收 |
 | 0.6.1 手机显式 HTTP 配置与云配对 | APK 已安装；无默认网络，待手机连网后复测。当前 `online=false`、`commands=[]` |
 | 公网截图、原生操作、通知上行 | 未验收；完整链路仍未通过 |
@@ -137,7 +144,7 @@ python -m unittest discover -s integrations/phone-executor/tests -p test_client.
 
 ## 6. 尚未验收与后续工作
 
-- ECS `/monica` 公网 HTTP 健康与 Agent 鉴权已通过；当前需手机先取得默认网络，再验收云配对/WS、截图与操作、通知完整链路。常规部署 `46335522846` 的最终状态也待确认，不能以服务端结果或 LAN 结果替代手机公网验收。
+- ECS `/monica` 最终部署、公网 HTTP 健康、Agent 鉴权与 WS 凭据拒绝已通过；当前需手机先取得默认网络，再验收云配对/WS、截图与操作、通知完整链路。不能以服务端结果或 LAN 结果替代手机公网验收。
 - Pixel 6 之外的机型、厂商后台限制、长时熄屏/后台/网络切换和重启存活。当前锁屏时拒绝 UI 操作。
 - 真实新微信通知的完整传输和业务触发；既有消息/通知更新不得当成新消息重放。
 - 外部 Agent 常驻 worker、模型接入、长期记忆、业务规划和定时任务调度。Relay 与桌面对话本身不提供无人值守业务执行。
