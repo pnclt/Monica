@@ -6,7 +6,7 @@ Android独立APK，包名`com.monica.agent`，API 30+、arm64-v8a。当前版本
 
 当前界面支持：私有云配对与连接；通知采集设置；不调用模型的微信当前页识别；冻结样本回放；本地规则验证、发布和回滚；手动原生控制；连接/拔线能力检查。新页面学习推理由外部Agent执行，提案网络导入尚待接入。
 
-私有云Relay连接和手机命令dispatcher已实现。当前支持`app.open`、`capture`、`observe`、`tap`、`swipe`、`back`、`input_text`和`notification.open`（仅当前有效微信通知）；规则导入未实现，也不宣传该能力。Pixel 6已通过明确可信CA及hostname校验，经WiFi/LAN与真实Relay配对上线；完整实机控制链路仍在联调。外部Agent承担规划、模型调用和业务调度，手机不运行本地Agent worker。完整分工见[执行器迁移方案](../../docs/cloud-agent-phone-executor-plan.md)，调用说明见[Skill](../../integrations/phone-executor/SKILL.md)。
+私有云Relay连接和手机命令dispatcher已实现。当前支持`app.open`、`capture`、`observe`、`tap`、`swipe`、`back`、`input_text`和`notification.open`（仅当前有效微信通知）；规则导入未实现，也不宣传该能力。Pixel 6 的0.6.1通过显式HTTP/WS连接ECS `/monica`，首版功能闭环已完成：8项声明命令、真实微信通知/入口/OCR观察、重复/冲突/过期/旧帧拒绝、取消/停止恢复及同绑定重启连接后的游标/去重均已实测。此前LAN TLS链路结果独立保留；USB仍连接，不宣称物理拔线公网验收。外部Agent承担规划、模型调用和业务调度，手机不运行本地Agent worker。实际结果见[Relay验收记录](../../docs/phone-executor-relay-validation.md)，完整分工见[执行器迁移方案](../../docs/cloud-agent-phone-executor-plan.md)，调用说明见[Skill](../../integrations/phone-executor/SKILL.md)。
 
 控制使用`AccessibilityService.takeScreenshot`、`dispatchGesture`和用户选择的辅助输入法`InputConnection`，不通过shell、Instrumentation、UiAutomation或电脑服务执行。运行时无手机入站控制端口，不依赖ADB；手机主动连接Relay；HTTPS/WSS为默认，HTTP/WS需每个绑定明确开启测试模式。P0四项原生验证仍不联网。
 
@@ -114,3 +114,13 @@ The base URL retains a reverse-proxy prefix for enrollment, token, artifact HTTP
 `allow_insecure_http`作为严格boolean与该绑定一起由Android Keystore加密保存；旧版配置缺省false。解除配对清除该配置以及界面勾选、URL和CA，下一绑定必须重新明确选择。HTTP拒绝非空CA（包括可选开发资产预填的CA）；HTTPS继续正常证书链和hostname校验。`http://host/monica`派生`ws://host/monica/v1/device/connect`，其他`/v1`接口也保留前缀。
 
 调试APK的Manifest允许cleartext以供测试，但Relay URL验证和OkHttp实际请求拦截器都检查当前绑定的显式许可。即使HTTPS绑定误勾测试选项，它的请求也不能降级为HTTP；重定向和自动重试仍关闭。`test_relay.ps1`覆盖HTTP显式许可、CA隔离、HTTP/WS与HTTPS/WSS前缀和拒绝降级。
+
+### 0.6.1 公网真机验收
+
+Pixel 6 经 Wi-Fi 配对 ECS 后在线声明8项能力。独立原生记录 `83bd4853-957c-4d60-9c38-1e6e32f5fc6f` 的 `mode=remote_executor`、`uses_model_network=false`：按钮计数0→1，中文＋emoji读回一致且 `input_verified=true`，滑动位置1056 px；截图下载SHA256与回执一致。重复旧tap ID返回原终态且未再次点击，不同参数409，新过期命令422。详细耗时及负向用例边界见[公网验收章节](../../docs/phone-executor-relay-validation.md#4-pixel-6-ecs-公网真机结果)。
+
+用户从另号发送的指定测试标记经真实微信通知进入ECS，外部Agent匹配1条通知（`gap=false`），用该事件打开微信后OCR读到相同标记；聊天页和返回后的首页均可信识别。capture取消取得`cancelled`终态；本地停止后旧session被拒绝，两者均以新租约capture恢复成功。采样事件总数5包含控制事件，不代表5条微信消息；标记原文、通知key、联系人和私图不公开。
+
+同一绑定停止云连接后API确认为offline，重新启动后online，连接代次3→4；原微信通知在full events中仍仅1次，`gap=false`，重启前cursor和后续next cursor查询tail均0条，新租约capture成功。这是正常断开/重启的正向检查，未模拟丢ACK或公网离线期间新的真实微信消息。
+
+最后由ECS打开执行器首页并capture成功，手机保持在线；验收租约已释放。8种声明命令均已走公网执行。本机开发Relay已停，ADB仅用于UI配置、准备测试页、读取私密证据及自有fixture停止刺激，不执行被测网络操作；USB仍连接，没有通过执行器发送微信消息。长时运行、物理拔线公网、第二台真机、云端worker/调度与页面规则远程导入仍需后续验证或实现。

@@ -4,7 +4,9 @@ Monica 的整体项目仓库。当前主线是外部 Agent、私有云 Relay 和
 
 最新方向：**外部 Agent → 私有云 Relay → Android 手机执行器**。手机负责通知/页面数据采集、OCR/OpenCV和原生操作，不运行模型或任务规划；规划、上下文、记忆及调度交给外部 Agent。手机主动建立网络连接，日常执行不经 ADB。默认使用 HTTPS/WSS；用户指定的 HTTP/WS 测试入口需要部署、手机和客户端分别显式启用，数据无传输加密。Relay 本身也不运行模型或定时任务 worker。
 
-当前版本0.6.1，已实现 Relay、设备配对、鉴权、网络指令与 Skill 客户端，并新增显式 HTTP/WS 测试模式。此前0.6.0在真实 PostgreSQL＋LAN TLS/WSS 上跑通 Pixel 6 截图、原生点击/滑动/中文输入、微信首页/聊天页只读识别，以及重复/过期/旧帧拒绝、停止后新租约恢复；合成 Android 通知的断线缓存与重连去重也已通过。双模拟设备的实际 TLS 并发已通过，尚非双真机。ECS `/monica` 已按用户选择部署 HTTP/WS，公网健康检查及 Agent 鉴权通过；手机当前未联网，云配对及公网原生操作仍待验收。USB 仍物理连接，本轮不是拔线验收；真实新微信通知尚未验收。具体证据和边界见[Relay 联调验收记录](docs/phone-executor-relay-validation.md)。迁移分工见[执行器方案](docs/cloud-agent-phone-executor-plan.md)、[模块实现计划](docs/phone-executor-detailed-implementation-plan.md)和[鉴权设计](docs/phone-executor-auth-design.md)。此前[手机自主Agent规划](docs/mobile-agent-implementation-plan.md)和[案例对比](docs/mobile-agent-open-source-comparison.md)保留为历史与技术参考；历史计划中的“尚未实现”以本次验收记录为准。
+当前版本0.6.1，**首版功能闭环已完成**。Pixel 6 经 ECS `/monica` 跑通真实微信通知上行、外部 Agent 读取、通知入口打开与聊天页/首页 OCR 观察；8 项声明命令、重复/冲突/过期/旧帧拒绝、取消/停止后新租约恢复，以及同绑定正常重启连接后的事件游标/去重均通过。本机开发 Relay 已停，手机仍在线并留在执行器首页，验收租约已释放。USB 仍物理连接，不宣称拔线公网验收；没有通过执行器发送微信消息。长时运行、第二台真机、云端 worker/调度和页面规则网络导入仍属后续范围。
+
+此前0.6.0在真实 PostgreSQL＋LAN TLS/WSS 上跑通微信首页/聊天页只读识别、旧帧拒绝和停止后新租约恢复；合成 Android 通知的断线缓存与重连去重也通过。双模拟设备的实际 TLS 并发尚非双真机。具体证据和边界见[Relay 联调验收记录](docs/phone-executor-relay-validation.md)。迁移分工见[执行器方案](docs/cloud-agent-phone-executor-plan.md)、[模块实现计划](docs/phone-executor-detailed-implementation-plan.md)和[鉴权设计](docs/phone-executor-auth-design.md)。此前[手机自主Agent规划](docs/mobile-agent-implementation-plan.md)和[案例对比](docs/mobile-agent-open-source-comparison.md)保留为历史与技术参考；历史计划中的“尚未实现”以本次验收记录为准。
 
 ## 开发与接入入口
 
