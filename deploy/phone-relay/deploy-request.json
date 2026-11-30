@@ -1,4 +1,4 @@
 {
-  "operation": "bootstrap",
-  "request_id": "http-pixel6-enrollment-20261130"
+  "operation": "deploy",
+  "request_id": "http-executor-release-20261130"
 }
