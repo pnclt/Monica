@@ -16,6 +16,19 @@ server-side `docker run` uses `--pull=never`. The temporary image bundle/context
 are removed by the runners EXIT trap and are not uploaded as artifacts.
 `bootstrap` operations skip pull/build/save/load and reuse deployed images.
 
+For later deploys the runner still creates the original full three-image archive
+and derives all portable config/architecture/rootfs evidence from it. A bounded
+read-only SSH query examines only the two exact Python/PostgreSQL image tags
+(Id, OS, architecture, rootfs); metadata stays in runner-private files, with a
+10 MiB parse limit. Only when both exactly match does it additionally create and
+send an ordinary Relay-only `docker save` archive. That archive still contains
+the Relay images required base layers, so it is not assumed to be a few MiB.
+Missing/partial/mismatched/timed-out cache queries use the original full bundle.
+The remote final verification always checks all three images and fails closed
+if tags changed after the cache query. First-install and bootstrap behavior are
+unchanged. Integer `full_bundle_bytes`/`selected_bundle_bytes` are logged and
+included in delivery image-version metadata for measuring actual savings.
+
 ## Trigger and secrets
 
 `.github/workflows/monica-ecs-deploy.yml` runs on the listed branch/path pushes,

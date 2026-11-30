@@ -80,6 +80,18 @@ def matches(row, actual):
             and rootfs.get('Layers') == row['config_rootfs']['diff_ids'])
 
 
+def cached_bases_match(records, actuals):
+    """Fail closed unless BOTH queried base images exactly match full evidence."""
+    base_tags = ('python:3.12-slim-bookworm', 'postgres:17-bookworm')
+    try:
+        by_tag = {row['tag']: row for row in records}
+        if len(records) != 3 or len(by_tag) != 3 or len(actuals) != 2:
+            return False
+        return all(matches(by_tag[tag], actual) for tag, actual in zip(base_tags, actuals))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def verify(records, commit, inspect):
     expected = set(('python:3.12-slim-bookworm', 'postgres:17-bookworm', 'monica-relay:' + commit))
     if len(records) != 3 or set(row['tag'] for row in records) != expected:
@@ -112,6 +124,15 @@ def main():
         with open(sys.argv[2]) as stream:
             verify(json.load(stream), sys.argv[3], inspect_local)
         print('All three loaded config digests, linux/amd64 architecture and rootfs match archive evidence')
+    elif sys.argv[1] == 'cache':
+        with open(sys.argv[2]) as stream:
+            records = json.load(stream)
+        with open(sys.argv[3], 'rb') as stream:
+            raw = stream.read(10 * 1024 * 1024 + 1)
+        if len(raw) > 10 * 1024 * 1024:
+            sys.exit(1)
+        actuals = [json.loads(line) for line in raw.decode('utf8').splitlines() if line.strip()]
+        sys.exit(0 if cached_bases_match(records, actuals) else 1)
     else:
         raise ValueError('Unsupported image evidence operation')
 

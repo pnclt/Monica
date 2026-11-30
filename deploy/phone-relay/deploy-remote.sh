@@ -99,6 +99,7 @@ if [[ $operation == deploy ]]; then
     printf '%s\n' 'Verifying images transferred from the Actions runner; no server-side registry access'
     python3 "$source_dir/deploy/phone-relay/deploy-image-evidence.py" verify "$source_dir/runner-images.json" "$commit"
     cp "$source_dir/runner-images.json" "$root/private/runner-images.json"
+    cp "$source_dir/transfer-metrics.json" "$root/private/transfer-metrics.json"
     for network in monica-relay-db monica-relay-edge; do
         if ! docker network inspect "$network" >/dev/null 2>&1; then
             docker network create --internal --label com.monica.managed=phone-relay "$network" >/dev/null
@@ -336,6 +337,10 @@ docker image inspect --format 'python_repo_digests={{json .RepoDigests}}' python
 printf 'runner_resolved_image_evidence=' >> "$delivery/image-versions.txt"
 cat "$root/private/runner-images.json" >> "$delivery/image-versions.txt"
 printf '\n' >> "$delivery/image-versions.txt"
+if [[ -f $root/private/transfer-metrics.json ]]; then
+    printf 'transfer_metrics=' >> "$delivery/image-versions.txt"
+    cat "$root/private/transfer-metrics.json" >> "$delivery/image-versions.txt"
+fi
 printf 'edge_leaf_' >> "$delivery/image-versions.txt"
 openssl x509 -in "$root/private/edge-server.pem" -noout -enddate >> "$delivery/image-versions.txt"
 printf 'edge_ca_' >> "$delivery/image-versions.txt"

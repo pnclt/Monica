@@ -78,11 +78,6 @@ PY
     python3 deploy/phone-relay/deploy-image-evidence.py archive "$private/images.tar.gz" "$private/runner-images.json"
     extra_payload=(runner-images.json)
 fi
-tar -czf "$private/payload.tar.gz" \
-    --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' --exclude='build' \
-    services/phone-relay/monica_relay services/phone-relay/requirements.lock \
-    contracts/phone-executor/v1 deploy/phone-relay \
-    -C "$private" deploy-input.json bootstrap-recipient.pem "${extra_payload[@]}"
 unset SERVER_SSH_KEY SERVER_KNOWN_HOSTS SERVER_HOST SERVER_USER SERVER_PORT MONICA_BOOTSTRAP_RECIPIENT
 ssh_args=(-F /dev/null -T -p "$port" -l "$user" -i "$private/key" \
     -o BatchMode=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
@@ -92,8 +87,33 @@ ssh_args=(-F /dev/null -T -p "$port" -l "$user" -i "$private/key" \
     -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o LogLevel=ERROR)
 printf 'SSH host-key verification mode: %s\n' "$strict"
 if [[ $operation == deploy ]]; then
-    printf '%s\n' 'Streaming the three-image compressed Docker archive over SSH'
-    ssh "${ssh_args[@]}" -- "$host" 'test "$(id -u)" = 0 && docker load >/dev/null' < "$private/images.tar.gz"
+    selected_bundle="$private/images.tar.gz"
+    # Read only Id/OS/architecture/rootfs for these two exact base tags. Metadata
+    # stays private. Any missing image, mismatch, timeout or parse error selects
+    # the original full archive; final remote three-image verification is intact.
+    cache_query='timeout 6s docker image inspect --format '\''{"Id":{{json .Id}},"Architecture":{{json .Architecture}},"Os":{{json .Os}},"RootFS":{{json .RootFS}}}'\'' python:3.12-slim-bookworm postgres:17-bookworm'
+    if timeout 12s ssh "${ssh_args[@]}" -- "$host" "$cache_query" > "$private/base-cache.jsonl" 2> "$private/base-cache-query-error" && \
+       python3 deploy/phone-relay/deploy-image-evidence.py cache "$private/runner-images.json" "$private/base-cache.jsonl" > "$private/base-cache-result" 2> "$private/base-cache-check-error"; then
+        docker save "monica-relay:$GITHUB_SHA" | gzip -1 > "$private/relay-only-images.tar.gz"
+        selected_bundle="$private/relay-only-images.tar.gz"
+        printf '%s\n' 'Both base images exactly matched; selected ordinary Relay-only archive (including its required base layers)'
+    else
+        printf '%s\n' 'Base cache unavailable or not exact; selected original full three-image archive'
+    fi
+    full_bundle_bytes=$(wc -c < "$private/images.tar.gz" | tr -d '[:space:]')
+    selected_bundle_bytes=$(wc -c < "$selected_bundle" | tr -d '[:space:]')
+    printf 'full_bundle_bytes=%s selected_bundle_bytes=%s\n' "$full_bundle_bytes" "$selected_bundle_bytes"
+    printf '{"full_bundle_bytes":%s,"selected_bundle_bytes":%s}\n' "$full_bundle_bytes" "$selected_bundle_bytes" > "$private/transfer-metrics.json"
+    extra_payload+=(transfer-metrics.json)
+fi
+tar -czf "$private/payload.tar.gz" \
+    --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' --exclude='build' \
+    services/phone-relay/monica_relay services/phone-relay/requirements.lock \
+    contracts/phone-executor/v1 deploy/phone-relay \
+    -C "$private" deploy-input.json bootstrap-recipient.pem "${extra_payload[@]}"
+if [[ $operation == deploy ]]; then
+    printf '%s\n' 'Streaming selected compressed Docker archive over SSH'
+    ssh "${ssh_args[@]}" -- "$host" 'test "$(id -u)" = 0 && docker load >/dev/null' < "$selected_bundle"
 fi
 ssh "${ssh_args[@]}" -- "$host" 'set -eu; umask 077; stage=$(mktemp -d /tmp/monica-deploy.XXXXXXXX); trap '\''rm -rf -- "$stage"'\'' EXIT; tar -xzf - -C "$stage"; bash "$stage/deploy/phone-relay/deploy-remote.sh" "$stage"' < "$private/payload.tar.gz"
 out=${GITHUB_WORKSPACE:-$PWD}/artifacts/ecs-relay-delivery

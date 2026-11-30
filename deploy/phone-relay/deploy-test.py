@@ -378,6 +378,47 @@ printf '%s\n' 'Real OpenSSL chain/unique extensions/SAN/cache/CA-key-retention c
 
 
 class ImageEvidenceTests(unittest.TestCase):
+    def test_base_cache_requires_both_exact_images_and_final_verify_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as folder:
+            archive,records,actual=self.fixture(folder,containerd=True)
+            evidence=image_evidence.from_archive(archive,records)
+            self.assertTrue(image_evidence.cached_bases_match(evidence,[actual,actual]))
+            for bad in (dict(actual,Id='sha256:'+'e'*64),dict(actual,Architecture='arm64'),
+                        dict(actual,Os='windows'),dict(actual,RootFS={'Type':'layers','Layers':[]})):
+                self.assertFalse(image_evidence.cached_bases_match(evidence,[actual,bad]))
+            self.assertFalse(image_evidence.cached_bases_match(evidence,[]))  # first install/missing cache
+            self.assertFalse(image_evidence.cached_bases_match(evidence,[actual]))  # partial cache
+            self.assertFalse(image_evidence.cached_bases_match(evidence[1:],[actual,actual]))
+            # A tag race after the read-only cache check still fails the full
+            # final verification; cached base equality never skips that gate.
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(ValueError):
+                    image_evidence.verify(evidence,'a'*40,lambda tag:dict(actual,Id='sha256:'+'f'*64) if tag=='postgres:17-bookworm' else actual)
+
+    def test_cache_cli_is_private_bounded_and_selection_defaults_to_full(self):
+        import sys
+        runner=(HERE/'deploy.sh').read_text()
+        remote=(HERE/'deploy-remote.sh').read_text()
+        self.assertIn('selected_bundle="$private/images.tar.gz"',runner)
+        self.assertIn('timeout 12s ssh ',runner)
+        self.assertIn('timeout 6s docker image inspect --format',runner)
+        self.assertIn('> "$private/base-cache.jsonl"',runner)
+        self.assertIn('docker save "monica-relay:$GITHUB_SHA"',runner)
+        self.assertIn('deploy-image-evidence.py" verify',remote)
+        with tempfile.TemporaryDirectory() as folder:
+            archive,records,actual=self.fixture(folder)
+            evidence=image_evidence.from_archive(archive,records)
+            expected=Path(folder)/'evidence.json';expected.write_text(json.dumps(evidence))
+            cached=Path(folder)/'cache.jsonl';cached.write_text(json.dumps(actual)+'\n'+json.dumps(actual)+'\n')
+            command=[sys.executable,str(HERE/'deploy-image-evidence.py'),'cache',str(expected),str(cached)]
+            result=subprocess.run(command,capture_output=True)
+            self.assertEqual(result.returncode,0)
+            self.assertEqual(result.stdout,b'')
+            cached.write_bytes(b' '*(10*1024*1024+1))
+            result=subprocess.run(command,capture_output=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertEqual(result.stdout,b'')
+
     def fixture(self,folder,containerd=False,attestation=False):
         tags=['python:3.12-slim-bookworm','postgres:17-bookworm','monica-relay:'+'a'*40]
         config={'architecture':'amd64','os':'linux','rootfs':{'type':'layers','diff_ids':['sha256:'+'b'*64]},'config':{}}
