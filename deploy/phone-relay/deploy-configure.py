@@ -9,7 +9,7 @@ import sys
 
 
 def validate_input(value):
-    if value.get('operation') not in ('deploy', 'bootstrap'):
+    if value.get('operation') not in ('deploy', 'bootstrap', 'console-setup'):
         raise ValueError('Unsupported operation')
     if not re.fullmatch(r'[a-f0-9]{40}', value.get('commit', '')):
         raise ValueError('Invalid commit')
@@ -58,7 +58,7 @@ def configure(root, inputs):
         os.replace(str(temporary), str(endpoint))
     # Enrollment refresh reports the installed endpoint rather than a variable
     # change which has not actually reconfigured the public reverse proxy.
-    if inputs.get('operation') == 'bootstrap' and (private / 'installed').exists():
+    if inputs.get('operation') in ('bootstrap', 'console-setup') and (private / 'installed').exists():
         prior = endpoint if endpoint.exists() else private / 'input.json'
         installed = json.loads(prior.read_text(encoding='utf8'))
         inputs['public_host'] = installed['public_host']
@@ -78,7 +78,13 @@ def configure(root, inputs):
         raise ValueError('Unexpected private password format')
     config = {'database_url': 'postgresql://monica:' + password + '@monica-pg:5432/monica_relay',
               'artifacts_dir': '/var/lib/monica/artifacts',
-              'ssl_certfile': '/run/monica/server.pem', 'ssl_keyfile': '/run/monica/server-key.pem'}
+              'ssl_certfile': '/run/monica/server.pem', 'ssl_keyfile': '/run/monica/server-key.pem',
+              'product_mode': True, 'public_base_url': value['base_url'],
+              'product_private_dir': '/var/lib/monica/product-private',
+              'console_cookie_secure': value['public_scheme'] == 'https',
+              'consumer_apk_path': '/var/lib/monica/downloads/monica.apk',
+              'consumer_apk_version': '0.7.0',
+              'skill_package_dir': '/app/integrations/phone-executor'}
     write_private(private / 'config.json', json.dumps(config), owner=True)
     write_private(private / 'input.json', json.dumps(value))
     return value

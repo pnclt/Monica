@@ -15,6 +15,10 @@ def main():
     parser.add_argument("--config", type=Path, help="Private JSON config; contains database_url and optional artifacts_dir")
     sub = parser.add_subparsers(dest="operation", required=True)
     sub.add_parser("migrate")
+    for name in ("product-init","product-setup-reissue"):
+        product=sub.add_parser(name)
+        product.add_argument("--account")
+        product.add_argument("--out",type=Path,required=True)
     bootstrap = sub.add_parser("bootstrap")
     bootstrap.add_argument("--account", required=True)
     bootstrap.add_argument("--device", required=True)
@@ -42,6 +46,18 @@ def main():
     db = Database(url, artifacts)
     if args.operation == "migrate":
         db.migrate();print("PostgreSQL relay schema ready")
+    elif args.operation in {"product-init","product-setup-reissue"}:
+        from .auth_v2 import ProductKeys
+        from .product_db import ProductStore
+        if args.out.exists():raise ValueError("Private output already exists")
+        args.out.parent.mkdir(parents=True,exist_ok=True)
+        db.migrate()
+        keys=ProductKeys(config["product_private_dir"],initialize=True)
+        store=ProductStore(db,keys,config["public_base_url"].rstrip("/"))
+        value=store.initialize(args.account,reissue=args.operation=="product-setup-reissue")
+        descriptor=os.open(args.out,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(descriptor,"w",encoding="utf8") as out:json.dump(value,out,indent=2)
+        print("Product initialization/recovery result saved to the designated private file; existing phone and execution data preserved")
     elif args.operation == "bootstrap":
         if args.out.exists():
             raise ValueError("Secret output file already exists; choose another file")
@@ -69,11 +85,11 @@ def main():
         if not cert or not key:
             if not args.behind_tls_proxy or args.host not in {"127.0.0.1", "::1"}:
                 raise ValueError("TLS certificate/key required; proxy mode must bind loopback")
-        app = create_app(url, artifacts, enforce_tls=True)
+        app = create_app(url, artifacts, enforce_tls=True,product_config=config)
         uvicorn.run(app, host=args.host, port=args.port, ssl_certfile=str(cert) if cert else None,
                     ssl_keyfile=str(key) if key else None, proxy_headers=args.behind_tls_proxy,
                     forwarded_allow_ips="127.0.0.1,::1" if args.behind_tls_proxy else "",
-                    ws_max_size=1048576, log_level="warning", access_log=False)
+                    ws_max_size=2097152 if config.get("product_mode") else 1048576, log_level="warning", access_log=False)
 
 
 if __name__ == "__main__":

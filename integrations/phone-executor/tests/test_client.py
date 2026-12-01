@@ -3,6 +3,7 @@ import copy
 import base64
 import importlib.util
 import io
+import sys
 import json
 from pathlib import Path
 import ssl
@@ -18,9 +19,35 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PACKAGE = Path(__file__).resolve().parents[1]
 ROOT = PACKAGE.parents[1]
+sys.path.insert(0,str(PACKAGE/'scripts'))
 spec = importlib.util.spec_from_file_location('phone_executor_client', PACKAGE/'scripts/phone.py')
 phone = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(phone)
+
+
+AUTH=phone.rsa_auth
+from cryptography.hazmat.primitives import serialization
+VECTORS=PACKAGE/'tests/vectors'
+TEST_KEYS=json.loads((VECTORS/'test-only-keys.json').read_text())['pkcs8_der_b64']
+CLIENT_KEY=serialization.load_der_private_key(AUTH.unb64(TEST_KEYS['client']),password=None)
+SERVER_KEY=serialization.load_der_private_key(AUTH.unb64(TEST_KEYS['server-signing']),password=None)
+PIN=AUTH.fingerprint(SERVER_KEY)
+IDENTITY_ID='11111111-1111-4111-8111-111111111111'
+
+
+def identity():return AUTH.Identity(CLIENT_KEY,IDENTITY_ID,PIN,SERVER_KEY.public_key())
+
+
+def signed_header(handler,status,raw):
+    auth=handler.headers.get('Authorization','')
+    if not auth.startswith('MonicaRSA '):raise AssertionError('Missing RSA request')
+    claims=AUTH.verify(auth[10:],CLIENT_KEY.public_key(),'monica-request+jwt',IDENTITY_ID,IDENTITY_ID,PIN)
+    path=handler.path.removeprefix('/monica')
+    assert claims['htm']==handler.command and claims['htu']==path
+    assert claims['body_sha256']==AUTH.sha(getattr(handler,'raw_body',b''))
+    now=int(time.time())
+    token=AUTH.sign(SERVER_KEY,'monica-response+jwt',PIN,{'iss':PIN,'aud':IDENTITY_ID,'iat':now,'exp':now+45,'jti':str(uuid.uuid4()),'request_jti':claims['jti'],'status':status,'body_sha256':AUTH.sha(raw)})
+    handler.send_header('X-Monica-Response',token)
 
 
 def lease():
@@ -43,30 +70,19 @@ class PureContractTests(unittest.TestCase):
     def test_insecure_http_requires_explicit_opt_in_and_rejects_ca(self):
         for base in ('http://relay.example/monica','http://127.0.0.1:8780/monica'):
             with self.subTest(base=base):
-                with self.assertRaises(ValueError):phone.Client(base,'fake-test-token')
-                self.assertEqual(phone.Client(base,'fake-test-token',allow_insecure_http=True).base,base)
+                with self.assertRaises(ValueError):phone.Client(base,identity())
+                self.assertEqual(phone.Client(base,identity(),allow_insecure_http=True).base,base)
                 with self.assertRaisesRegex(ValueError,'CA'):
-                    phone.Client(base,'fake-test-token',ca_file='unused-ca.pem',allow_insecure_http=True)
+                    phone.Client(base,identity(),ca_file='unused-ca.pem',allow_insecure_http=True)
         with self.assertRaises(ValueError):
-            phone.Client('http://relay.example/monica','fake-test-token',allow_insecure_http='false')
+            phone.Client('http://relay.example/monica',identity(),allow_insecure_http='false')
         for base in ('ftp://relay.example','http://user:secret@relay.example','http://relay.example?token=x'):
             with self.subTest(base=base),self.assertRaises(ValueError):
-                phone.Client(base,'fake-test-token',allow_insecure_http=True)
+                phone.Client(base,identity(),allow_insecure_http=True)
 
-    def test_cli_http_opt_in_is_flag_or_exact_environment_one(self):
-        for value,flag,accepted in [(None,False,False),('0',False,False),('true',False,False),
-                                    ('1',False,True),(None,True,True)]:
-            env={'MONICA_RELAY_URL':'http://relay.example/monica','MONICA_DEVICE_ID':'pixel6',
-                 'MONICA_RELAY_AGENT_TOKEN':'fake-test-token'}
-            if value is not None:env['MONICA_ALLOW_INSECURE_HTTP']=value
-            argv=['phone.py']+(['--allow-insecure-http'] if flag else [])+['devices']
-            with self.subTest(value=value,flag=flag),patch.dict(phone.os.environ,env,clear=True),\
-                 patch.object(phone.sys,'argv',argv),patch('sys.stdout',new_callable=io.StringIO),\
-                 patch.object(phone.Client,'devices',return_value={'protocol':phone.PROTOCOL,'devices':[]}) as devices:
-                if accepted:self.assertEqual(phone.main(),0);devices.assert_called_once_with()
-                else:
-                    with self.assertRaises(ValueError):phone.main()
-                    devices.assert_not_called()
+    def test_legacy_bearer_credentials_are_rejected(self):
+        with self.assertRaisesRegex(ValueError,'RSA v2'):
+            phone.Client('https://relay.example','old-bearer-token')
 
     def test_packaged_schema_matches_frozen_contract(self):
         for name in ('command.schema.json','protocol.json'):
@@ -126,12 +142,6 @@ class PureContractTests(unittest.TestCase):
         for raw in ('{"a":1,"a":2}','{"a":NaN}','{"a":1e9999}'):
             with self.assertRaises(ValueError):phone.parse_json(raw)
 
-    def test_token_file_support_is_explicit_and_ambiguous_roles_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            p=Path(tmp)/'agent.json';p.write_text('{"principal_id":"agent","agent_key":"fake-token"}')
-            self.assertEqual(phone.token_from_file(p),'fake-token')
-            p.write_text('{"agent_key":"fake","device_credential":"other","token":"another"}')
-            with self.assertRaises(ValueError):phone.token_from_file(p)
 
 
 class HttpContractTests(unittest.TestCase):
@@ -144,6 +154,7 @@ class HttpContractTests(unittest.TestCase):
             def log_message(self,*args):pass
             def reply(self,code,value):
                 raw=json.dumps(value).encode();self.send_response(code)
+                signed_header(self,code,raw)
                 self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)))
                 self.end_headers();self.wfile.write(raw)
             def do_GET(self):
@@ -160,7 +171,7 @@ class HttpContractTests(unittest.TestCase):
                 self.reply(200,{'command_id':command_id,'device_id':'other' if owner.bad_device else 'pixel6',
                     'delivery_status':'acknowledged','execution_status':'accepted' if owner.pending_forever or owner.polls==1 else 'executed','result':{},'error':None})
             def do_POST(self):
-                body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                self.raw_body=self.rfile.read(int(self.headers['Content-Length']));body=json.loads(self.raw_body)
                 owner.calls.append(('POST',self.path,body))
                 if owner.post_error:
                     status,code=owner.post_error
@@ -175,7 +186,7 @@ class HttpContractTests(unittest.TestCase):
                 owner.calls.append(('DELETE',self.path,None));self.reply(200,{'closed':True})
         self.server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
-        self.client=phone.Client('http://127.0.0.1:%d'%self.server.server_port,'fake-test-token','pixel6',True,direct=True)
+        self.client=phone.Client('http://127.0.0.1:%d'%self.server.server_port,identity(),'pixel6',direct=True,allow_insecure_http=True)
     def tearDown(self):
         self.server.shutdown();self.server.server_close();self.thread.join(timeout=2)
 
@@ -184,7 +195,7 @@ class HttpContractTests(unittest.TestCase):
         self.client.submit(command);result=self.client.wait(command['command_id'],2,.05)
         self.assertEqual(result['execution_status'],'executed')
         self.assertEqual([c[0] for c in self.calls],['GET','POST','GET','GET'])
-        self.assertEqual(self.calls[0][2],'Bearer fake-test-token')
+        self.assertTrue(self.calls[0][2].startswith('MonicaRSA '))
 
     def test_timeout_preserves_original_id_and_does_not_resubmit(self):
         self.pending_forever=True;identity=str(uuid.uuid4())
@@ -197,7 +208,7 @@ class HttpContractTests(unittest.TestCase):
         with self.assertRaises(phone.RelayError):self.client.result(str(uuid.uuid4()))
 
     def test_mutation_http_failure_is_uncertain_and_never_retried(self):
-        self.client=phone.Client(self.client.base,'fake-test-token','pixel6',direct=True,allow_insecure_http=True)
+        self.client=phone.Client(self.client.base,identity(),'pixel6',direct=True,allow_insecure_http=True)
         self.fail_post=True;command=phone.build_command('pixel6',self.grant,'capture')
         with self.assertRaises(phone.RelayError) as context:self.client.submit(command)
         error=context.exception
@@ -225,14 +236,14 @@ class HttpContractTests(unittest.TestCase):
 
     def test_prefixed_mount_redirect_is_not_followed(self):
         self.redirect=True
-        self.client.base+='/monica'
+        self.client=phone.Client(self.client.base+'/monica',identity(),'pixel6',direct=True,allow_insecure_http=True)
         with self.assertRaises(phone.RelayError):self.client.capabilities()
         self.assertEqual(len(self.calls),1)
         self.assertEqual(self.calls[0][1],'/monica/v1/devices/pixel6/capabilities')
 
     def test_explicit_insecure_http_still_rejects_redirect(self):
         self.redirect=True
-        client=phone.Client(self.client.base+'/monica','fake-test-token','pixel6',direct=True,allow_insecure_http=True)
+        client=phone.Client(self.client.base+'/monica',identity(),'pixel6',direct=True,allow_insecure_http=True)
         with self.assertRaises(phone.RelayError):client.capabilities()
         self.assertEqual(len(self.calls),1)
         self.assertEqual(self.calls[0][1],'/monica/v1/devices/pixel6/capabilities')
@@ -254,7 +265,7 @@ class HttpContractTests(unittest.TestCase):
 
     def test_transport_default_rejects_unprotected_hosts_and_url_secrets(self):
         for url in ('http://192.168.3.18:8780','http://remote.example','https://user:password@example.com','https://example.com?token=x'):
-            with self.assertRaises(ValueError):phone.Client(url,'fake-test-token','pixel6',True)
+            with self.assertRaises(ValueError):phone.Client(url,identity(),'pixel6')
 
 
 class DevelopmentTlsTests(unittest.TestCase):
@@ -266,15 +277,15 @@ class DevelopmentTlsTests(unittest.TestCase):
             def log_message(self,*args):pass
             def do_GET(self):
                 raw=json.dumps({'protocol':phone.PROTOCOL,'commands':['capture']}).encode()
-                self.send_response(200);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+                self.send_response(200);signed_header(self,200,raw);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(tls/'server.pem'),str(tls/'server-key.pem'))
         server.socket=context.wrap_socket(server.socket,server_side=True)
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
             base='https://127.0.0.1:%d'%server.server_port
-            with self.assertRaises(phone.RelayError):phone.Client(base,'fake-test-token','pixel6',direct=True).capabilities()
-            client=phone.Client(base,'fake-test-token','pixel6',ca_file=tls/'ca.pem',direct=True)
+            with self.assertRaises(phone.RelayError):phone.Client(base,identity(),'pixel6',direct=True).capabilities()
+            client=phone.Client(base,identity(),'pixel6',ca_file=tls/'ca.pem',direct=True)
             self.assertEqual(client.capabilities()['protocol'],phone.PROTOCOL)
             resolver=socket.getaddrinfo
             def resolve_wrong_hostname(host,*args,**kwargs):
@@ -282,7 +293,7 @@ class DevelopmentTlsTests(unittest.TestCase):
             with patch('socket.getaddrinfo',side_effect=resolve_wrong_hostname):
                 wrong='https://wrong-host.invalid:%d'%server.server_port
                 with self.assertRaises(phone.RelayError):
-                    phone.Client(wrong,'fake-test-token','pixel6',ca_file=tls/'ca.pem',direct=True).capabilities()
+                    phone.Client(wrong,identity(),'pixel6',ca_file=tls/'ca.pem',direct=True).capabilities()
         finally:
             server.shutdown();server.server_close();thread.join(timeout=2)
 
@@ -296,7 +307,7 @@ class PrefixMountTests(unittest.TestCase):
             def log_message(self,*args):pass
             def route(self):
                 parsed=urllib.parse.urlsplit(self.path)
-                raw=self.rfile.read(int(self.headers.get('Content-Length','0')))
+                raw=self.rfile.read(int(self.headers.get('Content-Length','0')));self.raw_body=raw
                 calls.append((self.command,self.path,raw,self.headers.get('Authorization')))
                 if not parsed.path.startswith(prefix+'/v1/'):
                     self.reply(404,{'error':{'code':'not_found'}});return
@@ -323,7 +334,7 @@ class PrefixMountTests(unittest.TestCase):
                 self.reply(200,result)
             def reply(self,status,result,content_type='application/json'):
                 raw=result if isinstance(result,bytes) else json.dumps(result).encode()
-                self.send_response(status);self.send_header('Content-Type',content_type)
+                self.send_response(status);signed_header(self,status,raw);self.send_header('Content-Type',content_type)
                 self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
             do_GET=do_POST=do_DELETE=route
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
@@ -332,7 +343,7 @@ class PrefixMountTests(unittest.TestCase):
             for trailing_slash in ('','/'):
                 with self.subTest(trailing_slash=trailing_slash):
                     client=phone.Client('http://127.0.0.1:%d%s%s'%(server.server_port,prefix,trailing_slash),
-                                        'fake-test-token','pixel6',direct=True,allow_insecure_http=True)
+                                        identity(),'pixel6',direct=True,allow_insecure_http=True)
                     self.assertEqual(client.devices()['devices'][0]['device_id'],'pixel6')
                     self.assertEqual(client.capabilities()['commands'],['capture'])
                     current=client.acquire_lease('job-1','com.monica.agent')
@@ -346,7 +357,7 @@ class PrefixMountTests(unittest.TestCase):
                     client.release_lease(current['lease_id'])
             self.assertEqual(len(calls),22)
             self.assertTrue(all(path.startswith(prefix+'/v1/') and '/monica/monica/' not in path for _,path,_,_ in calls))
-            self.assertTrue(all(auth=='Bearer fake-test-token' for _,_,_,auth in calls))
+            self.assertTrue(all(auth.startswith('MonicaRSA ') for _,_,_,auth in calls))
             event_paths=[path for _,path,_,_ in calls if '/events?' in path]
             self.assertEqual(len(event_paths),2)
             for path in event_paths:self.assertEqual(urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)['after'],['opaque/? a&b'])

@@ -21,4 +21,8 @@ final class RelayEndpoint {
     static void checkCa(String base,String ca) { if(base.startsWith("http:")&&!ca.trim().isEmpty())throw new IllegalArgumentException("HTTP测试连接不使用CA，请清空可信CA字段"); }
     static void checkRequest(String base,boolean allowInsecureHttp,boolean requestHttps) throws IOException { if(!requestHttps&&!(allowInsecureHttp&&base.startsWith("http:")))throw new IOException("当前绑定未启用HTTP测试模式"); }
     static String socketUrl(String value,boolean allowInsecureHttp) throws Exception { return normalize(value,allowInsecureHttp).replaceFirst("^https:","wss:").replaceFirst("^http:","ws:")+"/v1/device/connect"; }
+    static String artifactPath(String id,String sha,String pkg) {
+        if(!id.matches("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")||!sha.matches("[a-f0-9]{64}")||!pkg.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+"))throw new IllegalArgumentException("Invalid signed artifact metadata");
+        return "/v1/device/artifacts?frame_id="+id+"&frame_sha256="+sha+"&package="+pkg;
+    }
 }

@@ -44,7 +44,7 @@ public final class AgentAccessibilityService extends AccessibilityService {
             getContentResolver().registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.ACCESSIBILITY_ENABLED),false,accessObserver);observerRegistered=true;
         }
     }
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) { if(event!=null&&(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED||event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED))RelayConnectionService.permissionsChanged(); }
     void stopAll(String reason) {
         RelayConnectionService.localStopped(reason);
         maintenanceEpoch++;if(maintenance!=null) { maintenance.finishStatus("cancelled",reason);maintenance=null; }

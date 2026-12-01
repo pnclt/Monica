@@ -37,7 +37,7 @@ async def body(request, limit=262144):
 
 
 class Peer:
-    def __init__(self, socket, token, hello):
+    def __init__(self, socket, token, hello, *, keys=None,identity=None,channel=None):
         self.socket, self.token, self.hello = socket, token, hello
         self.device = hello["device_id"]
         self.generation = hello["connection_generation"]
@@ -45,18 +45,38 @@ class Peer:
         self.revoked = set()
         self.leases = {}
         self.cancelled = set()
+        self.keys,self.identity,self.channel=keys,identity,channel
+        self.server_paused=hello.get("control_paused",False)
 
     async def send(self, value):
         async with self.lock:
-            await self.socket.send_text(canonical(value))
+            await self.socket.send_text(self.keys.ws(self.identity,self.channel,value) if self.keys else canonical(value))
 
 
 class Relay:
-    def __init__(self, database, *, enforce_tls=True):
+    def __init__(self, database, *, enforce_tls=True,product=None):
         self.db = database
         self.enforce_tls = enforce_tls
         self.peers = {}
         self.rate = defaultdict(deque)
+        self.product=product
+
+    def credential(self,request):
+        if self.product:
+            credential=request.scope.get("monica_credential")
+            if credential is None:fail(401,"unauthenticated","Signed RSA authentication required")
+            return credential
+        return bearer(request.headers)
+
+    def application_path(self,scope):
+        raw=scope.get("raw_path",scope["path"].encode()).decode("ascii")
+        query=scope.get("query_string",b"").decode("ascii")
+        return raw+("?"+query if query else "")
+
+    def rsa_header(self,headers):
+        value=headers.get("authorization","")
+        if not value.startswith("MonicaRSA ") or len(value)>32768:fail(401,"unauthenticated","Signed RSA authentication required")
+        return value[10:]
 
     async def call(self, method, *args):
         return await asyncio.to_thread(method, *args)
@@ -107,16 +127,16 @@ class Relay:
         return JSONResponse(await self.call(self.db.exchange, strict_json(await body(request))))
 
     async def devices(self, request):
-        return JSONResponse(await self.call(self.db.devices, bearer(request.headers)))
+        return JSONResponse(await self.call(self.db.devices, self.credential(request)))
 
     async def capabilities(self, request):
-        return JSONResponse(await self.call(self.db.capabilities, bearer(request.headers), request.path_params["device"]))
+        return JSONResponse(await self.call(self.db.capabilities, self.credential(request), request.path_params["device"]))
 
     async def acquire(self, request):
-        return JSONResponse(await self.call(self.db.acquire, bearer(request.headers), request.path_params["device"], strict_json(await body(request))), status_code=201)
+        return JSONResponse(await self.call(self.db.acquire, self.credential(request), request.path_params["device"], strict_json(await body(request))), status_code=201)
 
     async def renew(self, request):
-        lease = await self.call(self.db.renew, bearer(request.headers), request.path_params["device"], request.path_params["lease"], strict_json(await body(request)))
+        lease = await self.call(self.db.renew, self.credential(request), request.path_params["device"], request.path_params["lease"], strict_json(await body(request)))
         peer = self.peers.get(request.path_params["device"])
         if peer:
             with contextlib.suppress(Exception):
@@ -124,7 +144,7 @@ class Relay:
         return JSONResponse(lease)
 
     async def release(self, request):
-        result = await self.call(self.db.release, bearer(request.headers), request.path_params["device"], request.path_params["lease"])
+        result = await self.call(self.db.release, self.credential(request), request.path_params["device"], request.path_params["lease"])
         peer = self.peers.get(request.path_params["device"])
         if peer:
             with contextlib.suppress(Exception):
@@ -132,14 +152,14 @@ class Relay:
         return JSONResponse(result)
 
     async def submit(self, request):
-        return JSONResponse(await self.call(self.db.submit, bearer(request.headers), request.path_params["device"], strict_json(await body(request))), status_code=202)
+        return JSONResponse(await self.call(self.db.submit, self.credential(request), request.path_params["device"], strict_json(await body(request))), status_code=202)
 
     async def result(self, request):
-        return JSONResponse(await self.call(self.db.get_command, bearer(request.headers), request.path_params["device"], request.path_params["command"]))
+        return JSONResponse(await self.call(self.db.get_command, self.credential(request), request.path_params["device"], request.path_params["command"]))
 
     async def cancel(self, request):
         exact(strict_json(await body(request)), {})
-        result = await self.call(self.db.cancel, bearer(request.headers), request.path_params["device"], request.path_params["command"])
+        result = await self.call(self.db.cancel, self.credential(request), request.path_params["device"], request.path_params["command"])
         peer = self.peers.get(request.path_params["device"])
         if peer:
             with contextlib.suppress(Exception):
@@ -147,18 +167,27 @@ class Relay:
         return JSONResponse(result)
 
     async def events(self, request):
-        return JSONResponse(await self.call(self.db.events, bearer(request.headers), request.path_params["device"], request.query_params.get("after", "")))
+        return JSONResponse(await self.call(self.db.events, self.credential(request), request.path_params["device"], request.query_params.get("after", "")))
 
     async def upload(self, request):
-        token = bearer(request.headers)
+        token = self.credential(request)
         await self.call(self.db.authenticate, token, "device_access")
+        if self.product:
+            fields={"frame_id","frame_sha256","package"}
+            if set(request.query_params)!=fields or any(len(request.query_params.getlist(key))!=1 for key in fields):
+                fail(422,"invalid_request","Signed artifact query metadata required")
+            if any(key in request.headers for key in ("x-frame-id","x-frame-sha256","x-artifact-package")):
+                fail(422,"invalid_request","Unsigned artifact metadata headers are not accepted")
+            frame,expected,package=(request.query_params[key] for key in ("frame_id","frame_sha256","package"))
+        else:
+            frame,expected,package=(request.headers.get(key) for key in ("x-frame-id","x-frame-sha256","x-artifact-package"))
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "image/png":
             fail(422, "invalid_artifact", "PNG upload required")
         data = await body(request, 33554432)
-        return JSONResponse(await self.call(self.db.put_artifact, token, request.headers.get("x-frame-id"), request.headers.get("x-frame-sha256"), request.headers.get("x-artifact-package"), data), status_code=201)
+        return JSONResponse(await self.call(self.db.put_artifact, token, frame, expected, package, data), status_code=201)
 
     async def download(self, request):
-        path = await self.call(self.db.get_artifact, bearer(request.headers), request.path_params["device"], request.path_params["artifact"])
+        path = await self.call(self.db.get_artifact, self.credential(request), request.path_params["device"], request.path_params["artifact"])
         # Intentionally no StaticFiles, FileResponse or Range parsing. Bound bytes and authenticated ownership.
         data = await asyncio.to_thread(path.read_bytes)
         return Response(data, media_type="image/png", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
@@ -167,6 +196,9 @@ class Relay:
         try:
             while True:
                 d = await self.call(self.db.connection_live, peer.token, peer.generation)
+                if peer.keys and d["control_paused"]!=peer.server_paused:
+                    peer.server_paused=d["control_paused"]
+                    await peer.send({"type":"control_policy","protocol":PROTOCOL,"control_paused":peer.server_paused})
                 if d["last_seen_ms"] < now_ms() - 75000:
                     await peer.socket.close(code=1008, reason="Device heartbeat expired")
                     return
@@ -190,12 +222,23 @@ class Relay:
     async def socket(self, ws):
         peer = None
         task = None
+        verified={};identity=None;claims=None
         try:
             self.transport(ws.scope)
-            token = bearer(ws.headers)
+            if self.product:
+                token,identity,claims=await self.call(self.product.authenticate,self.rsa_header(ws.headers),"GET",self.application_path(ws.scope),b"",lambda aud,jti:verified.update(aud=aud,jti=jti))
+            else:token = bearer(ws.headers)
             actor, hello = await self.call(self.db.connect_device, token)
-            await ws.accept()
-            peer = Peer(ws, token, hello)
+            if self.product:
+                live=await self.call(self.db.connection_live,token,hello["connection_generation"])
+                hello["control_paused"]=live["control_paused"]
+            headers=[]
+            if self.product:headers=[(b"x-monica-response",self.product.keys.response(identity["identity_id"],claims["jti"],101,b"").encode())]
+            await ws.accept(headers=headers)
+            peer = Peer(ws, token, hello,keys=self.product.keys if self.product else None,identity=identity["identity_id"] if identity else None,channel=claims["jti"] if claims else None)
+            if self.product:
+                from .auth_v2 import ChannelReplay
+                replay=ChannelReplay()
             old = self.peers.get(peer.device)
             self.peers[peer.device] = peer
             if old:
@@ -205,11 +248,17 @@ class Relay:
             task = asyncio.create_task(self.poll(peer))
             while True:
                 text = await asyncio.wait_for(ws.receive_text(), timeout=75)
-                value = strict_json(text, 1048576)
+                if self.product:
+                    from .auth_v2 import verify,public_key,WS
+                    signed=verify(text,public_key(identity["public_key"]),"monica-ws+jwt",identity["identity_id"],WS,issuer=identity["identity_id"],audience=self.product.keys.key_id)
+                    if signed["channel_id"]!=peer.channel:fail(401,"invalid_signature","Wrong WebSocket channel")
+                    replay.consume(signed);value=signed["data"]
+                    if len(canonical(value).encode())>1048576:fail(422,"invalid_request","Decoded WebSocket message too large")
+                else:value = strict_json(text, 1048576)
                 if not isinstance(value, dict):
                     fail(422, "invalid_request", "Expected WebSocket object")
                 kind = value.get("type")
-                if kind != "events" and len(text.encode()) > 262144:
+                if kind != "events" and len(canonical(value).encode()) > 262144:
                     fail(422, "invalid_request", "Control frame exceeds limit")
                 if kind == "capabilities":
                     await self.call(self.db.set_capabilities, token, peer.generation, value)
@@ -232,7 +281,9 @@ class Relay:
                     await ws.close(code=1008, reason=error.code)
             else:
                 with contextlib.suppress(Exception):
-                    await ws.send_denial_response(JSONResponse({"error": {"code": error.code, "message": error.message, "retryable": False}}, status_code=error.status))
+                    response=JSONResponse({"error": {"code": error.code, "message": error.message, "retryable": False}},status_code=error.status)
+                    if self.product and verified:response.headers["X-Monica-Response"]=self.product.keys.response(verified["aud"],verified["jti"],response.status_code,response.body)
+                    await ws.send_denial_response(response)
         except (WebSocketDisconnect, asyncio.TimeoutError):
             pass
         except Exception:
@@ -251,10 +302,15 @@ class Relay:
                     await self.call(self.db.disconnect, peer.device, peer.generation)
 
 
-def create_app(database_url, artifacts_dir, *, enforce_tls=True):
+def create_app(database_url, artifacts_dir, *, enforce_tls=True, product_config=None):
     from pathlib import Path
     db = Database(database_url, Path(artifacts_dir))
-    relay = Relay(db, enforce_tls=enforce_tls)
+    product=None
+    if product_config and product_config.get("product_mode"):
+        from .auth_v2 import ProductKeys
+        from .product_db import ProductStore
+        product=ProductStore(db,ProductKeys(product_config["product_private_dir"]),product_config["public_base_url"].rstrip("/"))
+    relay = Relay(db, enforce_tls=enforce_tls,product=product)
     specs = [
         ("/health", "health", ["GET"]),
         ("/v1/enrollment/claim", "claim", ["POST"]),
@@ -275,19 +331,42 @@ def create_app(database_url, artifacts_dir, *, enforce_tls=True):
     for path, name, methods in specs:
         async def endpoint(request, _name=name):
             # Dispatch through a named wrapper without inspecting Host-derived URL paths.
+            verified={}
             try:
                 relay.transport(request.scope)
-                return await getattr(relay, _name)(request)
+                if product and _name!="health":
+                    if _name in {"claim","token"}:fail(403,"legacy_disabled","Legacy credentials are disabled in product mode")
+                    raw=await body(request,33554432);request._body=raw
+                    token,_,_=await relay.call(product.authenticate,relay.rsa_header(request.headers),request.method,relay.application_path(request.scope),raw,lambda aud,jti:verified.update(aud=aud,jti=jti))
+                    request.scope["monica_credential"]=token
+                response=await getattr(relay, _name)(request)
             except RelayError as error:
-                return JSONResponse({"error": {"code": error.code, "message": error.message, "retryable": False}}, status_code=error.status)
+                response=JSONResponse({"error": {"code": error.code, "message": error.message, "retryable": False}}, status_code=error.status)
             except (psycopg.Error, OSError):
                 LOG.error("Relay persistence/IO operation failed; details omitted")
-                return JSONResponse({"error": {"code": "storage_unavailable", "message": "Relay persistence unavailable", "retryable": False}}, status_code=503)
+                response=JSONResponse({"error": {"code": "storage_unavailable", "message": "Relay persistence unavailable", "retryable": False}}, status_code=503)
             except Exception:
                 LOG.error("Relay request failed; payload and credentials omitted")
-                return JSONResponse({"error": {"code": "internal_error", "message": "Relay request failed", "retryable": False}}, status_code=500)
+                response=JSONResponse({"error": {"code": "internal_error", "message": "Relay request failed", "retryable": False}}, status_code=500)
+            if product and verified:response.headers["X-Monica-Response"]=product.keys.response(verified["aud"],verified["jti"],response.status_code,response.body)
+            return response
         routes.append(Route(path, endpoint, methods=methods, name=name))
     routes.append(WebSocketRoute("/v1/device/connect", relay.socket))
+    if product:
+        async def identity(request):return JSONResponse(product.keys.identity(),headers={"Cache-Control":"no-store"})
+        async def register(request):
+            verified={}
+            try:
+                relay.limit(request,"rsa-register",15)
+                result=await relay.call(product.register,strict_json(await body(request,32768)),lambda aud,jti:verified.update(aud=aud,jti=jti))
+                response=JSONResponse(result)
+            except RelayError as error:response=JSONResponse({"error":{"code":error.code,"message":error.message,"retryable":False}},status_code=error.status)
+            except Exception:response=JSONResponse({"error":{"code":"registration_failed","message":"Registration could not be completed","retryable":False}},status_code=503)
+            if verified:response.headers["X-Monica-Response"]=product.keys.response(verified["aud"],verified["jti"],response.status_code,response.body)
+            return response
+        routes.extend([Route("/v2/identity",identity,methods=["GET"]),Route("/v2/register",register,methods=["POST"])])
+        from .console import Console
+        routes.extend(Console(relay,product_config).routes())
 
     @contextlib.asynccontextmanager
     async def lifespan(app):

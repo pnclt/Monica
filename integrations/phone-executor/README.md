@@ -1,25 +1,15 @@
-# Phone executor Agent integration
+# Monica 手机执行器 Skill
 
-This package is a standard-library Python HTTP client and a [Codex Skill](SKILL.md) for the Monica relay. The phone collects data and executes native commands; the calling Agent owns models, plans, memory and schedules. It does not start ADB, an Agent worker or a timer service.
+通过控制台 Agent 邀请使用 RSA v2 注册并调用手机。见[Skill](SKILL.md)和[安装说明](references/setup.md)。不运行模型、ADB 或任务调度器。
 
-Set `MONICA_RELAY_URL`, `MONICA_DEVICE_ID` and `MONICA_RELAY_AGENT_TOKEN_FILE` in the caller's environment. A credential file can be the private bootstrap JSON containing a single `agent_key`. Read the [workflow](references/workflow.md) for lease, observation, saved-command and receipt examples; [API details](references/relay-api.md) describe the frozen payloads.
+Python 3.12，依赖锁定 requirements.lock：PyCA cryptography 50.0.2，与 Relay 一致。请求 RS256 签名；注册 OAEP SHA256/MGF1-SHA256；成功、错误及图片响应先验签。产品入口不接受旧 Bearer 凭据。
 
-HTTPS is the default. Set `MONICA_RELAY_CA_FILE` for a private CA while retaining hostname/certificate verification. Prefixes such as `https://your-relay.example/monica` are preserved for every REST request and artifact download.
+服务端 ZIP 只含 SKILL.md、requirements.lock、scripts 和 references；tests 中明确 TEST_ONLY 的测试密钥不进入包。私密状态在用户目录，禁止放入 Skill。HTTP 需邀请和本机明确许可，仍明文传输业务数据；RSA 不保护 HTTP 网页代码/登录，默认 HTTPS 保留 CA/hostname 验证。
 
-An explicitly authorized HTTP deployment needs both an `http://` base URL and either `--allow-insecure-http` or exactly `MONICA_ALLOW_INSECURE_HTTP=1`. Remove the CA variable/argument: HTTP with a CA file is rejected. HTTP exposes bearer credentials, notifications, commands and images in plaintext and provides no TLS server authentication. The Python API uses `Client(base, token, device, allow_insecure_http=True)`. The older `--allow-local-http` permits loopback tests only. Neither mode follows redirects or automatically retries mutations.
-
-```text
-python integrations/phone-executor/scripts/phone.py devices
-python integrations/phone-executor/scripts/phone.py capabilities
-python integrations/phone-executor/scripts/phone.py --allow-insecure-http devices
-```
-
-Use only actual advertised device capabilities. `accepted` is queue acceptance, `dispatched` means submitted to Android, and `executed` is an execution receipt. Confirm the business effect with a fresh observation. After timeout/unknown, query the original command ID rather than replaying a click.
-
-Run client checks from repository root:
+开发回归（签名 HTTP harness，不是手机证据）：
 
 ```text
-python -m unittest discover -s integrations/phone-executor/tests -p test_client.py
+python -m unittest discover -s integrations/phone-executor/tests -p "test_*.py"
 ```
 
-Local HTTP/prefix harnesses and simulated receipts are not public-deployment or physical-phone evidence. This client does not establish WebSockets; the Android device's outbound HTTP/WS or HTTPS/WSS transport is configured separately.
+跨语言固定向量见 tests/vectors/README.md，公开测试密钥绝不能作为实际凭据。

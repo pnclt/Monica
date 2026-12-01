@@ -72,6 +72,11 @@ final class RelayStore extends SQLiteOpenHelper {
         }
     }
     static boolean terminal(String state) { return Arrays.asList("executed","failed","expired","cancelled","unknown").contains(state); }
+    synchronized String recentSummary() throws Exception {
+        StringBuilder text=new StringBuilder();try(Cursor c=getReadableDatabase().rawQuery("SELECT state,receipt FROM commands ORDER BY rowid DESC LIMIT 6",null)) {
+            while(c.moveToNext()) { String state=c.getString(0);String label="executed".equals(state)?"操作已完成":"failed".equals(state)?"操作未完成":"cancelled".equals(state)?"操作已取消":"unknown".equals(state)?"操作结果待核对":"expired".equals(state)?"操作已过期":"正在处理操作";JSONObject receipt=c.isNull(1)?null:RelayJson.parse(c.getString(1));long at=receipt==null?0:receipt.optLong("device_time_ms");if(text.length()>0)text.append('\n');text.append(label);if(at>0)text.append(" · ").append(new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.CHINA).format(new Date(at))); }
+        }return text.length()==0?"还没有执行活动":text.toString();
+    }
     synchronized void resetPairing() {
         SQLiteDatabase db=getWritableDatabase();db.beginTransaction();try {
             db.delete("events",null,null);db.delete("commands",null,null);db.delete("revoked",null,null);db.delete("cancelled",null,null);db.execSQL("DELETE FROM sqlite_sequence WHERE name='events'");set("install_id",UUID.randomUUID().toString());set("acked_seq","0");set("max_fence","0");set("storage_error","无");set("binding_active","false");set("binding_id",UUID.randomUUID().toString());set("pairing_ticket",UUID.randomUUID().toString());set("paired_device","");nextEpoch();db.setTransactionSuccessful();

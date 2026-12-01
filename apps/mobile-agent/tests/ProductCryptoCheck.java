@@ -1,0 +1,47 @@
+package com.monica.agent;
+import org.json.*;
+import java.nio.file.*;
+import java.security.*;
+import java.security.spec.*;
+import javax.crypto.*;
+import javax.crypto.spec.*;
+import java.util.*;
+import com.google.zxing.*;
+import com.google.zxing.common.*;
+import com.google.zxing.qrcode.QRCodeWriter;
+
+/** Shared Python vectors plus Java-generated RS256/OAEP artifacts. No production keys. */
+public final class ProductCryptoCheck {
+    interface Checked { void run() throws Exception; }
+    static int checks;
+    static void check(boolean value,String message) { checks++;if(!value)throw new AssertionError(message); }
+    static void deny(Checked fn,String message) throws Exception { boolean rejected=false;try { fn.run(); }catch(Exception expected) { rejected=true; }check(rejected,message); }
+    static String read(Path path) throws Exception { return new String(Files.readAllBytes(path),ProductCrypto.UTF8); }
+    static PrivateKey testKey(JSONObject keys,String name) throws Exception { if(!keys.getBoolean("TEST_ONLY"))throw new SecurityException("Not test-only keys");return KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(ProductCrypto.unb64(keys.getJSONObject("pkcs8_der_b64").getString(name),8192))); }
+    public static void main(String[] args) throws Exception {
+        Path dir=Paths.get(args[0]);JSONObject v=RelayJson.parse(read(dir.resolve("vectors.json"))),keys=RelayJson.parse(read(dir.resolve("test-only-keys.json")));long now=v.getLong("now");String pin=v.getString("server_key_id"),clientId=v.getString("client_key_id"),identity=v.getString("identity_id");
+        PublicKey server=ProductCrypto.publicKey(read(dir.resolve("server-signing-public.pem"))),client=ProductCrypto.publicKey(read(dir.resolve("client-public.pem"))),encryption=ProductCrypto.publicKey(read(dir.resolve("server-encryption-public.pem")));
+        PrivateKey serverPrivate=testKey(keys,"server-signing"),clientPrivate=testKey(keys,"client"),encryptionPrivate=testKey(keys,"server-encryption");
+        check(pin.equals(ProductCrypto.hash(server.getEncoded()))&&clientId.equals(ProductCrypto.hash(client.getEncoded())),"SPKI fingerprints differ from Python");
+        byte[] profile=ProductCrypto.unb64(v.getString("profile_b64"),16384);ProductCrypto.identity(profile,v.getString("bootstrap_proof"),pin);checks++;
+        deny(()->ProductCrypto.identity(profile,v.getString("bootstrap_proof"),clientId),"Wrong server pin accepted");
+        JSONObject registration=ProductCrypto.verify(v.getString("device_registration_proof"),client,"monica-register+jwt",clientId,pin,now);check(registration.getString("body_sha256").equals(ProductCrypto.hash(ProductCrypto.unb64(v.getString("device_registration_b64"),12000))),"Registration raw body hash");
+        JSONObject request=ProductCrypto.verify(v.getString("request_proof"),client,"monica-request+jwt",identity,pin,now);check(request.getString("htu").equals(v.getString("request_path")),"Raw path/query changed");
+        byte[] body=ProductCrypto.unb64(v.getString("response_body_b64"),65536);String requestJti=request.getString("jti"),response=v.getString("response_proof");ProductCrypto.response(202,body,response,server,pin,identity,requestJti,now);checks++;
+        deny(()->ProductCrypto.response(200,body,response,server,pin,identity,requestJti,now),"Wrong status accepted");deny(()->ProductCrypto.response(202,new byte[]{1},response,server,pin,identity,requestJti,now),"Modified body accepted");deny(()->ProductCrypto.response(202,body,response,server,pin,identity,UUID.randomUUID().toString(),now),"Wrong request binding accepted");
+        deny(()->ProductCrypto.verify(response,server,"monica-response+jwt",pin,clientId,now),"Wrong audience accepted");deny(()->ProductCrypto.verify(response,server,"monica-response+jwt",pin,identity,now+100),"Expired signature accepted");
+        String channel="22222222-2222-4222-8222-222222222222";ProductCrypto.Replay replay=new ProductCrypto.Replay();JSONObject hello=ProductCrypto.frame(v.getString("ws_proof"),server,pin,identity,channel,now,replay);check("hello".equals(hello.getString("type")),"Signed server hello failed");deny(()->ProductCrypto.frame(v.getString("ws_proof"),server,pin,identity,channel,now,replay),"Replayed WS frame accepted");deny(()->ProductCrypto.frame(v.getString("ws_proof"),server,pin,identity,"wrong",now,new ProductCrypto.Replay()),"Cross-channel frame accepted");
+        ProductCrypto.Replay capacity=new ProductCrypto.Replay();for(int i=0;i<4096;i++)capacity.accept(ProductCrypto.claims(pin,identity,now),now);deny(()->capacity.accept(ProductCrypto.claims(pin,identity,now),now),"Live replay IDs evicted at capacity");capacity.accept(ProductCrypto.claims(pin,identity,now+60),now+60);checks++;
+        ProductCrypto.Invitation invite=new ProductCrypto.Invitation(v.getString("device_connection_code"));check(invite.pin.equals(pin),"Device invitation pin mismatch");
+        String qrText=v.getString("device_connection_code");BitMatrix qr=new QRCodeWriter().encode(qrText,BarcodeFormat.QR_CODE,640,640);int[] pixels=new int[640*640];for(int y=0;y<640;y++)for(int x=0;x<640;x++)pixels[y*640+x]=qr.get(x,y)?0xff000000:0xffffffff;java.awt.image.BufferedImage preview=new java.awt.image.BufferedImage(640,640,java.awt.image.BufferedImage.TYPE_INT_RGB);preview.setRGB(0,0,640,640,pixels,0,640);javax.imageio.ImageIO.write(preview,"png",Paths.get(args[1]).resolveSibling("qr-roundtrip.png").toFile());Result scanned=new com.google.zxing.multi.qrcode.QRCodeMultiReader().decodeMultiple(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(640,640,pixels))),Collections.singletonMap(DecodeHintType.TRY_HARDER,Boolean.TRUE))[0];check(qrText.equals(scanned.getText()),"ZXing QR encode/decode roundtrip failed");new ProductCrypto.Invitation(scanned.getText());checks++;
+        JSONObject wrong=RelayJson.parse(new String(ProductCrypto.unb64(v.getString("device_connection_code").substring(8),12000),ProductCrypto.UTF8));wrong.put("role","agent");deny(()->new ProductCrypto.Invitation("MONICA2."+ProductCrypto.b64(ProductCrypto.bytes(wrong.toString()))),"Agent invitation accepted by phone");
+        byte[] plaintext=ProductCrypto.unb64(v.getString("device_invitation_plaintext_b64"),1024),ciphertext=ProductCrypto.unb64(v.getString("device_invitation_ciphertext"),1024);Cipher decrypt=Cipher.getInstance("RSA/ECB/OAEPPadding");OAEPParameterSpec spec=new OAEPParameterSpec("SHA-256","MGF1",MGF1ParameterSpec.SHA256,PSource.PSpecified.DEFAULT);decrypt.init(Cipher.DECRYPT_MODE,encryptionPrivate,spec);check(Arrays.equals(plaintext,decrypt.doFinal(ciphertext)),"Python OAEP ciphertext not interoperable");
+        byte[] generated=ProductCrypto.encrypt(encryption,plaintext);decrypt.init(Cipher.DECRYPT_MODE,encryptionPrivate,spec);check(Arrays.equals(plaintext,decrypt.doFinal(generated)),"Explicit SHA256/MGF1SHA256 encryption failed");
+        JSONObject longTtl=ProductCrypto.claims(pin,identity,now).put("exp",now+61);String invalid=ProductCrypto.sign(serverPrivate,"monica-response+jwt",pin,longTtl);deny(()->ProductCrypto.verify(invalid,server,"monica-response+jwt",pin,identity,now),"Long TTL accepted");
+        JSONObject floatTime=ProductCrypto.claims(pin,identity,now).put("iat",now+0.5);String floatProof=ProductCrypto.sign(serverPrivate,"monica-response+jwt",pin,floatTime);deny(()->ProductCrypto.verify(floatProof,server,"monica-response+jwt",pin,identity,now),"Fractional time accepted");
+        String[] parts=response.split("\\.");JSONObject header=RelayJson.parse(new String(ProductCrypto.unb64(parts[0],8192),ProductCrypto.UTF8));header.put("alg","none");String none=ProductCrypto.b64(ProductCrypto.bytes(header.toString()))+"."+parts[1]+"."+parts[2];deny(()->ProductCrypto.verify(none,server,"monica-response+jwt",pin,identity,now),"Algorithm downgrade accepted");
+        String artifactPath=RelayEndpoint.artifactPath("55555555-5555-4555-8555-555555555555",ProductCrypto.hash(new byte[]{1,2,3}),"com.tencent.mm");byte[] pngBody=new byte[]{1,2,3};JSONObject artifactClaims=ProductCrypto.requestClaims(identity,pin,now,"POST",artifactPath,pngBody);String artifactProof=ProductCrypto.sign(clientPrivate,"monica-request+jwt",identity,artifactClaims);JSONObject artifactVerified=ProductCrypto.verify(artifactProof,client,"monica-request+jwt",identity,pin,now);check(artifactPath.equals(artifactVerified.getString("htu"))&&ProductCrypto.hash(pngBody).equals(artifactVerified.getString("body_sha256")),"Artifact metadata not covered by signed target");check(!artifactVerified.getString("htu").equals(artifactPath.replace("com.tencent.mm","com.evil.app")),"Package tampering preserved signed context");deny(()->RelayEndpoint.artifactPath("55555555-5555-4555-8555-555555555555",ProductCrypto.hash(pngBody),"com.tencent.mm&package=com.evil.app"),"Artifact query injection accepted");
+        String javaProof=ProductCrypto.sign(clientPrivate,"monica-request+jwt",identity,request);JSONObject output=new JSONObject().put("TEST_ONLY",true).put("request_proof",javaProof).put("oaep_ciphertext",ProductCrypto.b64(generated)).put("oaep_plaintext_b64",ProductCrypto.b64(plaintext)).put("artifact_request_proof",artifactProof).put("artifact_path",artifactPath).put("artifact_body_b64",ProductCrypto.b64(pngBody));Files.write(Paths.get(args[1]),ProductCrypto.bytes(output.toString()));
+        System.out.println("Product RSA v2 checks passed: "+checks+" cross-language/negative/replay invariants; Java test output saved for Python verification");
+    }
+}

@@ -92,14 +92,15 @@ final class RelayDispatcher {
         if(session!=null&&leaseExpiry>0&&now()>=leaseExpiry) { bridge.store.revoke(session,fence);resetController();session=null;lease=null;sources.clear();executionEpoch=bridge.store.nextEpoch(); }
         active=queue.remove();submitted=false;JSONObject c=command(active);
         try {
+            if(MainActivity.paused(bridge)||bridge.serverPaused)throw new Guard("policy_changed",bridge.serverPaused?"工作台已暂停远程控制":"手机已暂停远程控制");
             if(bridge.store.cancelled(c.getString("command_id")))throw new Guard("cancelled","指令已取消");
             if(generation==0||active.getLong("connection_generation")!=generation)throw new Guard("device_offline","指令不属于当前连接");
             JSONObject incoming=active.getJSONObject("lease");String id=incoming.getString("session_id");long nextFence=incoming.getLong("fence");
             if(!id.equals(c.getString("session_id"))||bridge.store.revoked(id))throw new Guard("stale_fence","会话已撤销");
             long now=now();deadline=Math.min(c.getLong("expires_at_ms"),incoming.getLong("expires_at_ms"));if(deadline<=now)throw new Guard("expired","指令或租约已过期");if(c.getLong("issued_at_ms")>now+30000)throw new Guard("clock_skew","指令时钟不一致");
-            String target=incoming.getString("target_package");if(!bridge.config.permits(target)||!contains(incoming.getJSONArray("allowed_packages"),target)||!contains(bridge.tokenPackages,target))throw new Guard("forbidden","手机本地App范围拒绝此请求");
+            String target=incoming.getString("target_package");if(!bridge.config.permits(target)||!contains(incoming.getJSONArray("allowed_packages"),target)||!contains(bridge.identityPackages,target))throw new Guard("forbidden","手机本地App范围拒绝此请求");
             String name=c.getString("name"),required=Arrays.asList("capture","observe").contains(name)?"screen.read":"ui.control";
-            if(!contains(incoming.getJSONArray("capabilities"),required)||!contains(bridge.tokenCapabilities,required))throw new Guard("forbidden","租约不具备所需能力");
+            if(!contains(incoming.getJSONArray("capabilities"),required)||!contains(bridge.identityCapabilities,required))throw new Guard("forbidden","租约不具备所需能力");
             service=AgentAccessibilityService.instance;if(service==null||!ServiceAccess.enabled(bridge))throw new Guard("permission_required","无障碍服务未连接");
             if(bridge.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()||!bridge.getSystemService(android.os.PowerManager.class).isInteractive())throw new Guard("screen_locked","手机已锁屏或息屏");
             if(session==null||!id.equals(session)||nextFence!=fence) {
@@ -112,7 +113,7 @@ final class RelayDispatcher {
             if("app.open".equals(name)||"notification.open".equals(name))open(c,target);else if("capture".equals(name)||"observe".equals(name))capture(c);else act(c);
         }catch(Guard e) { finish(e.code.equals("expired")?"expired":e.code.equals("cancelled")?"cancelled":"failed",new JSONObject(),e.code,e.getMessage()); }catch(Exception e) { finish("failed",new JSONObject(),"invalid_command","执行参数或状态无效"); }
     }
-    private boolean live(String id) { return active!=null&&id.equals(command(active).optString("command_id"))&&generation==bridge.generation&&generation>0&&now()<deadline&&lease!=null&&now()<leaseExpiry&&service!=null&&service.controller.sessionToken()==controllerToken&&!bridge.store.revoked(session)&&!bridge.store.cancelled(id); }
+    private boolean live(String id) { return !MainActivity.paused(bridge)&&!bridge.serverPaused&&active!=null&&id.equals(command(active).optString("command_id"))&&generation==bridge.generation&&generation>0&&now()<deadline&&lease!=null&&now()<leaseExpiry&&service!=null&&service.controller.sessionToken()==controllerToken&&!bridge.store.revoked(session)&&!bridge.store.cancelled(id); }
     private long now() { return bridge.serverNow(); }
     private static boolean contains(JSONArray a,String v) { for(int i=0;i<a.length();i++)if(v.equals(a.optString(i)))return true;return false; }
     private void open(JSONObject c,String target) throws Exception {

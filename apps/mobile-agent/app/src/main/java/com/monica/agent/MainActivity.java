@@ -1,8 +1,6 @@
 package com.monica.agent;
-
 import android.app.*;
 import android.content.*;
-import android.content.pm.*;
 import android.os.*;
 import android.provider.Settings;
 import android.view.inputmethod.InputMethodManager;
@@ -10,71 +8,46 @@ import android.widget.*;
 import org.json.*;
 import java.util.*;
 
-/** Phone-side collection and execution only; no task planner, scheduler or model connection. */
+/** Consumer home: explicit connection, permissions and local pause; never task planning. */
 public final class MainActivity extends Activity {
-    private final Handler handler=new Handler(Looper.getMainLooper());
-    private TextView status;
-    private Spinner apps;
-    private EditText input;
-    private CheckBox detached;
-    private final List<String> packages=new ArrayList<>();
-    private final Runnable refresh=new Runnable() { public void run() { update();handler.postDelayed(this,1500); } };
-    @Override public void onCreate(Bundle saved) {
-        super.onCreate(saved);UsbState.get(this);
-        if(!getSharedPreferences("executor",0).getBoolean("agent_settings_retired",false)) {
-            getSharedPreferences("model",0).edit().clear().commit();getSharedPreferences("resume",0).edit().clear().commit();
-            getSharedPreferences("executor",0).edit().putBoolean("agent_settings_retired",true).commit();
+    private final Handler handler=new Handler(Looper.getMainLooper());private TextView state,permissions,activity;private Button pause,accessButton,notificationButton,inputButton;private RelayConfig cfg;
+    private final Runnable refresh=new Runnable() { public void run() { update();handler.postDelayed(this,2000); } };
+    @Override public void onCreate(Bundle saved) { super.onCreate(saved);UsbState.get(this);getSharedPreferences("model",0).edit().clear().commit();getSharedPreferences("resume",0).edit().clear().commit();getSharedPreferences("executor",0).edit().putBoolean("agent_settings_retired",true).commit(); }
+    private void render() {
+        state=null;pause=null;activity=null;
+        LinearLayout body=Ui.column(this);ScrollView scroll=new ScrollView(this);scroll.addView(body);setContentView(scroll);body.addView(Ui.text(this,"Monica",32));
+        try { cfg=RelayConfig.load(this); }catch(Exception ignored) { cfg=null; }
+        if(cfg==null) {
+            body.addView(Ui.text(this,"让手机与你的助理连接",24));body.addView(Ui.text(this,"扫描控制台连接码，让助理在你的授权范围内帮忙。你随时可以暂停。",16));Ui.primary(this,body,"连接我的手机",v->startActivity(new Intent(this,RelaySettingsActivity.class)));
+        } else {
+            state=Ui.text(this,"",23);body.addView(state);body.addView(Ui.text(this,"RSA身份已验证 · "+(cfg.baseUrl.startsWith("http:")?"HTTP内容明文":"HTTPS传输加密"),14));body.addView(Ui.text(this,"连接服务："+cfg.baseUrl,14));
+            pause=Ui.primary(this,body,"",v->{boolean stopped=!paused(this);getSharedPreferences("product",0).edit().putBoolean("control_paused",stopped).commit();AgentAccessibilityService service=AgentAccessibilityService.instance;if(service!=null)service.stopAll(stopped?"用户暂停远程控制":"用户恢复连接，需新观察");else RelayConnectionService.localStopped("本地控制状态变化");if(!stopped)startConnection();update();});
+            Ui.link(this,body,"连接与设置",v->startActivity(new Intent(this,RelaySettingsActivity.class)));
         }
-        LinearLayout body=Ui.column(this);ScrollView scroll=new ScrollView(this);scroll.addView(body);setContentView(scroll);
-        body.addView(Ui.text(this,"Monica 手机执行器",27));
-        body.addView(Ui.text(this,"采集数据与执行指令 · 任务规划和调度交给外部Agent",15));
-        status=Ui.text(this,"",14);body.addView(status);
-        Ui.button(this,body,"私有云配对与连接",v->startActivity(new Intent(this,RelaySettingsActivity.class)));
-        Ui.button(this,body,"开启无障碍手机控制",v->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-        Ui.button(this,body,"启用 Monica 中文输入",v->startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
-        Ui.button(this,body,"选择 Monica 中文输入",v->((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker());
-        Ui.button(this,body,"通知采集与设置",v->startActivity(new Intent(this,NotificationSettingsActivity.class)));
-        Ui.button(this,body,"本地 OCR / OpenCV 识别",v->startActivity(new Intent(this,VisionTestActivity.class)));
-        Ui.button(this,body,"本地页面规则库",v->startActivity(new Intent(this,RuleLibraryActivity.class)));
-        body.addView(Ui.text(this,"手动执行检查",21));apps=new Spinner(this);loadApps();body.addView(apps);
-        detached=new CheckBox(this);detached.setText("本次手动控制要求USB断开且无线调试关闭");body.addView(detached);
-        input=new EditText(this);input.setText("Monica 手机端中文输入测试");input.setMinLines(2);body.addView(input);
-        body.addView(Ui.text(this,"控制面板可截图、点击、上滑和输入。已有草稿保留。单条指令仍做权限、前台App及截图校验。",14));
-        Ui.button(this,body,"打开目标 App 与控制面板",v->openTarget());
-        Ui.button(this,body,"停止当前控制",v->{AgentAccessibilityService s=AgentAccessibilityService.instance;if(s!=null)s.stopAll("用户停止执行器控制");});
-        body.addView(Ui.text(this,"原生能力回归",21));
-        Ui.button(this,body,"连接状态验证四项能力",v->probe(false));
-        Ui.button(this,body,"拔线后验证四项能力",v->probe(true));
-        body.addView(Ui.text(this,"手机主动连接私有云，不提供入站控制端口；单条操作由已授权外部Agent请求，不调用模型或执行手机任务循环。",14));
+        LinearLayout permissionCard=Ui.card(this,body);TextView permissionTitle=Ui.text(this,"手机授权",20);permissionCard.addView(permissionTitle);permissions=Ui.text(this,"",13);permissionCard.addView(permissions);LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);permissionCard.addView(rows);if(cfg!=null)rows.setVisibility(android.view.View.GONE);permissionTitle.setOnClickListener(v->{boolean show=rows.getVisibility()!=android.view.View.VISIBLE;rows.setVisibility(show?android.view.View.VISIBLE:android.view.View.GONE);permissionTitle.setText(show?"手机授权  ▴":"手机授权  ▾");});
+        accessButton=Ui.secondary(this,rows,"",v->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        notificationButton=Ui.secondary(this,rows,"",v->startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        inputButton=Ui.secondary(this,rows,"",v->new AlertDialog.Builder(this).setTitle("中文输入授权").setMessage("先在系统设置启用Monica中文输入，再从键盘选择器选中。可随时切回原键盘；密码和已有草稿不会被覆盖。").setNegativeButton("选择键盘",(d,w)->((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker()).setPositiveButton("启用输入法",(d,w)->startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))).show());
+        if(cfg!=null) {
+            LinearLayout appsCard=Ui.card(this,body);appsCard.addView(Ui.text(this,"授权App",20));appsCard.addView(Ui.text(this,appNames(cfg.packages),16));Ui.link(this,appsCard,"管理授权范围",v->allowedApps());LinearLayout recent=Ui.card(this,body);recent.addView(Ui.text(this,"最近活动",20));activity=Ui.text(this,"",14);recent.addView(activity);
+        }
+        Ui.link(this,body,"高级",v->new AlertDialog.Builder(this).setItems(new String[]{"本地视觉与执行检查","通知采集设置"},(d,w)->startActivity(new Intent(this,w==0?DeveloperToolsActivity.class:NotificationSettingsActivity.class))).setNegativeButton("返回",null).show());update();
     }
-    private void loadApps() {
-        List<String> names=new ArrayList<>();packages.add(getPackageName());names.add("本机能力测试页");packages.add("com.android.settings");names.add("系统设置");
-        List<ResolveInfo> installed=getPackageManager().queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0);
-        installed.sort((a,b)->a.loadLabel(getPackageManager()).toString().compareTo(b.loadLabel(getPackageManager()).toString()));
-        for(ResolveInfo info:installed) { String pkg=info.activityInfo.packageName;if(packages.contains(pkg))continue;packages.add(pkg);names.add(info.loadLabel(getPackageManager())+" · "+pkg); }
-        apps.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,names));
-    }
-    private void openTarget() {
-        try {
-            AgentAccessibilityService s=AgentAccessibilityService.instance;if(s==null||!ServiceAccess.enabled(this))throw new IllegalStateException("请开启无障碍服务");
-            String pkg=packages.get(apps.getSelectedItemPosition());Intent intent=pkg.equals(getPackageName())?new Intent(this,TaskPracticeActivity.class):getPackageManager().getLaunchIntentForPackage(pkg);
-            if(intent==null)throw new IllegalStateException("目标App无启动入口");if(detached.isChecked())UsbState.get(this).requireDetached(SystemClock.elapsedRealtime());
-            s.stopAll("开始本地执行检查");RunRecord record=new RunRecord(this,detached.isChecked()?"manual_detached":"manual");getSharedPreferences("agent",0).edit().putString("last_run",record.id).apply();
-            s.controller.arm(pkg,record);s.panel.setInput(input.getText().toString());startActivity(intent);handler.postDelayed(()->{if(AgentAccessibilityService.instance==s&&s.controller.isArmed())s.panel.show();},700);
-        }catch(Exception e) { Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show(); }
-    }
-    private void probe(boolean disconnected) {
-        try {
-            AgentAccessibilityService s=AgentAccessibilityService.instance;if(s==null||!ServiceAccess.enabled(this))throw new IllegalStateException("请开启无障碍服务");s.stopAll("进入原生能力检查");
-            if(disconnected)UsbState.get(this).requireDetached(SystemClock.elapsedRealtime());startActivity(new Intent(this,PracticeActivity.class).putExtra("mode",disconnected?"detached":"connected"));
-        }catch(Exception e) { Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show(); }
+    static boolean paused(Context c) { return c.getSharedPreferences("product",0).getBoolean("control_paused",false); }
+    private void startConnection() { try { if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},31);startForegroundService(new Intent(this,RelayConnectionService.class)); }catch(Exception e) { Toast.makeText(this,"暂时无法连接，请在连接设置重试",Toast.LENGTH_LONG).show(); } }
+    private String label(String pkg) { if(pkg.equals(getPackageName()))return "Monica 执行器";if(pkg.equals("com.tencent.mm"))return "微信";try { return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString(); }catch(Exception e) { return pkg; } }
+    private String appNames(String packages) { StringJoiner out=new StringJoiner("、");for(String p:packages.split(","))if(!p.isEmpty())out.add(label(p));return out.length()==0?"暂无本机授权App":out.toString(); }
+    private void allowedApps() {
+        try { final RelayConfig current=RelayConfig.load(this);JSONArray grants=current.grantedPackages;String[] labels=new String[grants.length()],pkgs=new String[grants.length()];boolean[] checked=new boolean[grants.length()];for(int i=0;i<pkgs.length;i++) { pkgs[i]=grants.getString(i);labels[i]=label(pkgs[i]);checked[i]=current.permits(pkgs[i]); }
+            new AlertDialog.Builder(this).setTitle("允许此手机操作的App").setMultiChoiceItems(labels,checked,(d,w,on)->checked[w]=on).setNegativeButton("取消",null).setPositiveButton("保存",(d,w)->{try { StringJoiner out=new StringJoiner(",");for(int i=0;i<pkgs.length;i++)if(checked[i])out.add(pkgs[i]);JSONObject json=current.json();json.put("packages",out.toString());new RelayConfig(json).save(this);AgentAccessibilityService s=AgentAccessibilityService.instance;if(s!=null)s.stopAll("本机授权App已变更");else RelayConnectionService.localStopped("本机授权已变更");render(); }catch(Exception e) { Toast.makeText(this,"授权保存失败",Toast.LENGTH_LONG).show(); }}).show();
+        }catch(Exception e) { Toast.makeText(this,"授权读取失败",Toast.LENGTH_LONG).show(); }
     }
     private void update() {
-        try {
-            JSONObject n=MonitorController.status(this);AgentAccessibilityService s=AgentAccessibilityService.instance;
-            status.setText("模式：手机执行器\n无障碍："+(s!=null&&ServiceAccess.enabled(this)?"已连接":"未开启")+"\n通知采集："+n.optString("state")+"\n云端连接："+RelayConnectionService.status+"\n本地模型与任务规划：已停用");
-        }catch(Exception e) { status.setText("状态读取失败"); }
+        boolean access=ServiceAccess.enabled(this)&&AgentAccessibilityService.instance!=null;String selected=Settings.Secure.getString(getContentResolver(),Settings.Secure.DEFAULT_INPUT_METHOD);boolean ime=selected!=null&&selected.startsWith(getPackageName()+"/");
+        boolean notifications=MonitorController.hasAccess(this);if(permissions!=null)permissions.setText((access?"✓ 手机控制已开启":"手机控制待开启")+" · "+(notifications?"✓ 通知已开启":"通知待开启")+"\n"+(ime?"✓ 中文输入已选中":"中文输入待选择"));if(accessButton!=null)Ui.permissionState(this,accessButton,"手机控制",access);if(notificationButton!=null)Ui.permissionState(this,notificationButton,"通知访问",notifications);if(inputButton!=null)Ui.permissionState(this,inputButton,"中文输入",ime);
+        if(state!=null) { boolean stopped=paused(this),remote=RelayConnectionService.instance!=null&&RelayConnectionService.instance.serverPaused;state.setText(remote?"工作台已暂停 · 需在工作台恢复":stopped?"本机已暂停控制":RelayConnectionService.instance!=null&&RelayConnectionService.instance.generation>0?"手机已连接":"等待连接");state.setTextColor(remote||stopped?Ui.PURPLE:Ui.GREEN);pause.setText(stopped?"恢复本机控制":"暂停本机控制");Ui.styleButton(this,pause,stopped?0:2); }
+        if(activity!=null)try { activity.setText(RelayStore.get(this).recentSummary()); }catch(Exception e) { activity.setText("暂时无法读取活动"); }
     }
-    @Override protected void onResume() { super.onResume();handler.post(refresh); }
+    @Override protected void onResume() { super.onResume();render();RelayConnectionService.permissionsChanged();handler.post(refresh); }
     @Override protected void onPause() { handler.removeCallbacks(refresh);super.onPause(); }
 }

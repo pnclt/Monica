@@ -62,6 +62,22 @@ class Database:
         return token
 
     def _auth(self, c, token, kind):
+        from .auth_v2 import TrustedCredential, OwnerCredential
+        if isinstance(token, OwnerCredential):
+            row=one(c,"SELECT p.* FROM principals p JOIN console_users u USING(principal_id) WHERE p.principal_id=%s AND p.disabled=false",(token.principal_id,))
+            if not row or kind!="agent":fail(401,"unauthenticated","Invalid internal owner credential")
+            return {**row,"kind":"agent","credential_id":"console:"+row["principal_id"]}
+        if isinstance(token, TrustedCredential):
+            row=one(c,"SELECT * FROM product_identities WHERE identity_id=%s AND revoked=false",(token.identity_id,))
+            if not row or (row["role"]=="agent" and kind!="agent") or (row["role"]=="device" and kind!="device_access"):
+                fail(401,"unauthenticated","RSA identity has wrong role or was revoked")
+            if row["role"]=="agent":
+                p=one(c,"SELECT * FROM principals WHERE principal_id=%s AND disabled=false",(row["principal_id"],))
+                if not p:fail(401,"unauthenticated","Agent identity was revoked")
+            else:
+                d=one(c,"SELECT * FROM devices WHERE device_id=%s",(row["device_id"],))
+                if not d or d["credential_version"]!=row["credential_version"]:fail(401,"unauthenticated","Device identity was replaced")
+            return {**row,"kind":kind,"credential_id":row["identity_id"],"version":row["credential_version"]}
         row = one(c, "SELECT c.*,p.revoked AS parent_revoked,p.expires_at_ms AS parent_expires FROM credentials c LEFT JOIN credentials p ON p.credential_id=c.parent_id WHERE c.token_hash=%s", (token_digest(token),))
         if not row or row["kind"] != kind or row["revoked"] or row["expires_at_ms"] <= now_ms() or row["parent_revoked"] or (row["parent_expires"] and row["parent_expires"] <= now_ms()):
             fail(401, "unauthenticated", "Invalid, expired or revoked credentials")
@@ -175,6 +191,7 @@ class Database:
             a = self._auth(c, token, "agent")
             d = one(c, "SELECT * FROM devices WHERE device_id=%s FOR UPDATE", (device_id,))
             d,g = self._grant(c, a, device_id)
+            if d.get("control_paused") or d["permissions"].get("control_paused") is True:fail(409,"control_paused","Remote control is paused")
             caps = set(g["capabilities"]) & set(d["capabilities"])
             if not caps & {"screen.read","ui.control","rules.manage"} or body["target_package"] not in set(g["packages"]) & set(d["allowed_packages"]):
                 fail(403, "forbidden", "No control or observation grant for this application")
@@ -231,6 +248,7 @@ class Database:
         validate_command(body,device_id);digest=sha(canonical(body))
         with self.connect() as c:
             a=self._auth(c,token,"agent");one(c,"SELECT * FROM devices WHERE device_id=%s FOR UPDATE",(device_id,));d,g=self._grant(c,a,device_id,capability(body["name"]))
+            if d.get("control_paused") or d["permissions"].get("control_paused") is True:fail(409,"control_paused","Remote control is paused")
             old=one(c,"SELECT * FROM commands WHERE device_id=%s AND command_id=%s",(device_id,body["command_id"]))
             if old:
                 if old["principal_id"]!=a["principal_id"]:fail(404,"not_found","Command not found")

@@ -10,12 +10,13 @@ on:
       - services/phone-relay/monica_relay/**
       - services/phone-relay/requirements.lock
       - contracts/phone-executor/v1/**
+      - integrations/phone-executor/**
   workflow_dispatch:
     inputs:
       operation:
-        description: Deploy service or refresh five-minute enrollment only
+        description: Deploy product or recover the owner's first-login link
         type: choice
-        options: [deploy, bootstrap]
+        options: [deploy, console-setup]
         default: deploy
         required: true
 
@@ -48,6 +49,9 @@ jobs:
           MONICA_PUBLIC_SCHEME: ${{ vars.MONICA_PUBLIC_SCHEME }}
           MONICA_BOOTSTRAP_RECIPIENT: ${{ vars.MONICA_BOOTSTRAP_RECIPIENT }}
           DEPLOY_OPERATION: ${{ inputs.operation }}
+          MONICA_APK_ASSET_ID: ${{ vars.MONICA_APK_ASSET_ID }}
+          MONICA_APK_SHA256: ${{ vars.MONICA_APK_SHA256 }}
+          GH_TOKEN: ${{ github.token }}
         run: bash deploy/phone-relay/deploy.sh
       - name: Return encrypted bootstrap and public development CA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -55,6 +59,7 @@ jobs:
           name: monica-ecs-delivery-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             artifacts/ecs-relay-delivery/bootstrap.enc
+            artifacts/ecs-relay-delivery/setup.enc
             artifacts/ecs-relay-delivery/edge-ca.pem
             artifacts/ecs-relay-delivery/deployment.json
             artifacts/ecs-relay-delivery/image-versions.txt

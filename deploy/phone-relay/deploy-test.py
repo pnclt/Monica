@@ -18,7 +18,38 @@ spec=importlib.util.spec_from_file_location('configure',HERE/'deploy-configure.p
 configure=importlib.util.module_from_spec(spec);spec.loader.exec_module(configure)
 image_spec=importlib.util.spec_from_file_location('image_evidence',HERE/'deploy-image-evidence.py')
 image_evidence=importlib.util.module_from_spec(image_spec);image_spec.loader.exec_module(image_evidence)
+apk_spec=importlib.util.spec_from_file_location('fetch_apk',HERE/'deploy-fetch-apk.py')
+fetch_apk=importlib.util.module_from_spec(apk_spec);apk_spec.loader.exec_module(fetch_apk)
 BASH=shutil.which('bash') or (str(Path('C:/Program Files/Git/bin/bash.exe')) if os.name=='nt' else None)
+
+
+class ConsumerDeliveryTests(unittest.TestCase):
+    def test_redirect_drops_api_credential_and_enforces_pinned_bytes(self):
+        import urllib.error
+        data=b'PK\x03\x04'+b'synthetic-apk-byte'*(65536)
+        digest=hashlib.sha256(data).hexdigest()
+        error=urllib.error.HTTPError('https://api.github.com/',302,'redirect',{'Location':'https://release-assets.githubusercontent.com/test-asset'},None)
+        opener=mock.Mock();opener.open.side_effect=error
+        env={'MONICA_APK_ASSET_ID':'123','MONICA_APK_SHA256':digest,'GH_TOKEN':'SYNTHETIC_GITHUB_TOKEN'}
+        with tempfile.TemporaryDirectory() as folder,mock.patch.dict(os.environ,env),mock.patch.object(fetch_apk.urllib.request,'build_opener',return_value=opener),mock.patch.object(fetch_apk.urllib.request,'urlopen',return_value=io.BytesIO(data)) as download:
+            target=Path(folder)/'monica.apk'
+            with contextlib.redirect_stdout(io.StringIO()):fetch_apk.fetch(target)
+            self.assertEqual(target.read_bytes(),data)
+            self.assertIsNone(download.call_args[0][0].get_header('Authorization'))
+            self.assertEqual(opener.open.call_args[0][0].get_header('Authorization'),'Bearer SYNTHETIC_GITHUB_TOKEN')
+            with mock.patch.dict(os.environ,{'MONICA_APK_SHA256':'0'*64}):
+                download.return_value=io.BytesIO(data)
+                with self.assertRaises(ValueError):fetch_apk.fetch(Path(folder)/'wrong.apk')
+            self.assertFalse((Path(folder)/'wrong.apk').exists())
+            self.assertFalse((Path(folder)/'wrong.part').exists())
+
+    def test_untrusted_redirect_never_receives_download_request(self):
+        import urllib.error
+        env={'MONICA_APK_ASSET_ID':'123','MONICA_APK_SHA256':'0'*64,'GH_TOKEN':'SYNTHETIC_GITHUB_TOKEN'}
+        opener=mock.Mock();opener.open.side_effect=urllib.error.HTTPError('https://api.github.com/',302,'redirect',{'Location':'https://untrusted.example/private'},None)
+        with mock.patch.dict(os.environ,env),mock.patch.object(fetch_apk.urllib.request,'build_opener',return_value=opener),mock.patch.object(fetch_apk.urllib.request,'urlopen') as download:
+            with self.assertRaises(ValueError):fetch_apk.fetch('unused.apk')
+            download.assert_not_called()
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -238,51 +269,39 @@ docker() { printf '%s\\n' "$*" >> "$case_dir/docker.log"; }
 
 class EncryptionTests(unittest.TestCase):
     @unittest.skipUnless(BASH,'Bash required')
-    def test_tmpfs_bootstrap_retrieval_stays_private_and_cms_roundtrips(self):
+    def test_owner_setup_is_encrypted_and_plaintext_removed_before_delivery(self):
         openssl=shutil.which('openssl')
         if not openssl and os.name=='nt':
             candidate=Path('C:/Program Files/Git/mingw64/bin/openssl.exe')
             if candidate.is_file():openssl=str(candidate)
         if not openssl:self.skipTest('OpenSSL required')
         source=(HERE/'deploy-remote.sh').read_text()
-        block='    out="bootstrap-$run_id.json"'+source.split('    out="bootstrap-$run_id.json"',1)[1].split('\n    bootstrap_created=true',1)[0]
+        block='setup_file="$root/data/product-private/setup-$run_id.json"'+source.split('setup_file="$root/data/product-private/setup-$run_id.json"',1)[1].split('\ncp "$root/private/edge-ca.pem"',1)[0]
         script=r'''set -euo pipefail
 umask 077
 root=$1; recipient=$2; run_id=98765-1
 if command -v cygpath >/dev/null; then root=$(cygpath -u "$root");recipient=$(cygpath -u "$recipient");fi
-delivery="$root/delivery";mkdir -p "$root/private" "$delivery";chmod 700 "$root/private"
+delivery="$root/delivery";mkdir -p "$delivery"
 python3() { "$TEST_PYTHON" "$@"; }
-cli() { printf '%s\n' 'Synthetic enrollment created; no credential output'; }
-docker() {
-    [[ $1 == exec && $2 == monica-relay ]] || return 88
-    case $3 in
-        cat) printf '%s' "$SYNTHETIC_BOOTSTRAP" ;;
-        rm) printf '%s' removed > "$root/container-plaintext-removed" ;;
-        *) return 89 ;;
-    esac
-}
 fail() { printf '%s\n' "$1" >&2;exit 1; }
 '''+block
         with tempfile.TemporaryDirectory(prefix='monica-tmpfs-test-') as folder:
             case=Path(folder);key=case/'recipient-key.pem';cert=case/'recipient.pem'
             result=subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=synthetic-test','-keyout',str(key),'-out',str(cert)],capture_output=True)
             self.assertEqual(result.returncode,0,'Synthetic recipient creation failed')
-            plain='{"agent_key":"SYNTHETIC_TMPFS_SECRET_NOT_FOR_LOGS"}'
-            (case/'private').mkdir()
-            settings={'base_url':'http://192.0.2.10/monica','public_scheme':'http','allow_insecure_http':True,'tls_mode':'plaintext-development'}
-            (case/'private/input.json').write_text(json.dumps(settings))
+            plain='{"setup_token":"SYNTHETIC_OWNER_SETUP_NOT_FOR_LOGS","setup_url":"http://192.0.2.10/monica/#setup=SYNTHETIC_OWNER_SETUP_NOT_FOR_LOGS"}'
+            setup_dir=case/'data/product-private';setup_dir.mkdir(parents=True)
+            (setup_dir/'setup-98765-1.json').write_text(plain)
             import sys
-            env=dict(os.environ,SYNTHETIC_BOOTSTRAP=plain,TEST_PYTHON=sys.executable.replace('\\','/'))
+            env=dict(os.environ,TEST_PYTHON=sys.executable.replace('\\','/'))
             result=subprocess.run([BASH,'-c',script,'tmpfs-test',folder,str(cert)],env=env,text=True,capture_output=True)
             self.assertEqual(result.returncode,0,result.stderr)
-            self.assertNotIn('SYNTHETIC_TMPFS_SECRET_NOT_FOR_LOGS',result.stdout+result.stderr)
-            enriched=json.loads((case/'private/bootstrap-98765-1.json').read_text())
-            self.assertEqual(enriched,dict(json.loads(plain),**settings))
-            self.assertTrue((case/'container-plaintext-removed').is_file())
+            self.assertNotIn('SYNTHETIC_OWNER_SETUP_NOT_FOR_LOGS',result.stdout+result.stderr)
+            self.assertFalse((setup_dir/'setup-98765-1.json').exists())
             decrypted=case/'decrypted.json'
-            result=subprocess.run([openssl,'cms','-decrypt','-binary','-inform','DER','-in',str(case/'delivery/bootstrap.enc'),'-inkey',str(key),'-out',str(decrypted)],capture_output=True)
+            result=subprocess.run([openssl,'cms','-decrypt','-binary','-inform','DER','-in',str(case/'delivery/setup.enc'),'-inkey',str(key),'-out',str(decrypted)],capture_output=True)
             self.assertEqual(result.returncode,0,'Synthetic bootstrap CMS decryption failed')
-            self.assertEqual(json.loads(decrypted.read_text()),enriched)
+            self.assertEqual(json.loads(decrypted.read_text()),json.loads(plain))
 
     @unittest.skipUnless(BASH,'Bash required')
     def test_real_openssl_chain_cache_and_controlled_ca_repair_preserve_keys(self):

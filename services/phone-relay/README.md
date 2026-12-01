@@ -1,5 +1,75 @@
 # Phone executor relay
 
+## Product console and RSA authentication
+
+Consumer deployments set `product_mode:true`, an explicit `public_base_url`, and
+an owner-only persistent `product_private_dir`; the complete default example is
+[config.example.json](config.example.json). Product mode disables the legacy
+enrollment/token endpoints and never falls back to bearer credentials. Existing
+accounts, phones, grants, receipts and event logs remain in place. New phone and
+Agent invitations create RSA identities whose trusted server-side credentials
+enter the existing account/App/grant/lease/fence checks; internal legacy tokens
+are never exposed. Agent invitations exclude the Monica application itself;
+owner screenshot operations use a separate internal read-only principal.
+
+The service keeps distinct RSA-3072 signing and enrollment keys in that private
+directory. Do not recreate or package these keys on image rebuild. RS256 REST
+requests, exact response bytes (including PNG/errors), the 101 handshake and all
+WebSocket text frames are signed. Enrollment uses OAEP SHA256/MGF1-SHA256 and
+atomic one-use invitations; a fresh proof of identical registration bytes/key
+can recover a consumed invitation without another identity/grant. PostgreSQL
+atomically tracks request nonces; each channel rejects replay and closes rather
+than evict live IDs after reaching its 4096-ID capacity.
+
+First initialize before starting product serving (the output is private):
+
+```text
+python -m monica_relay --config PRIVATE_CONFIG product-init --account owner --out PRIVATE_SETUP_JSON
+python -m monica_relay --config PRIVATE_CONFIG serve --host 0.0.0.0 --port 8780
+python -m monica_relay --config PRIVATE_CONFIG product-setup-reissue --account owner --out NEW_PRIVATE_SETUP_JSON
+```
+
+`product-init` defaults to the existing unique account (or creates owner for an
+empty database); multiple existing accounts require `--account`. If that account
+already has a console owner it returns `no_op:true` without issuing a setup
+token. Setup JSON contains a 24-hour one-use `setup_url` with a fragment token,
+not a query credential, plus expiry/account/server fingerprint. Reissuing setup
+revokes old setup tokens and web sessions and reports setup_required until the
+owner finishes. Recovery can reset the owner username/password while preserving
+phone/Agent identities and logs. CLI output contains only a generic file-saved
+message. Deliver setup JSON through the deployment CMS mechanism, never a
+plaintext Actions artifact, console log or ordinary Git file.
+
+Pending recovery blocks password login for that account, including when its
+setup token has expired; only completing setup restores login, or the local
+administrator can reissue another activation link. Login/setup/reissue serialize
+on the account row so an in-flight old-password login cannot survive recovery.
+
+The console serves `/` and explicit `/static/app.js`/`app.css` routes, with CSP,
+no-referrer/nosniff and no-store responses. Argon2id passwords require 10–128
+characters; setup/login/password work has a two-operation concurrency limit.
+Owner sessions use HttpOnly SameSite=Strict cookies, server-side session digests,
+12-hour expiry, exact configured Origin checks and CSRF tokens for mutations.
+`console_cookie_secure` follows trusted config; HTTP development must explicitly
+set it false. Public HTTP browser code, passwords and session traffic are not
+encrypted or protected by RSA. Installed clients pin the RSA identity, but RSA
+does not make the HTTP website resistant to an active intermediary.
+
+Optional `consumer_apk_path`/`consumer_apk_version` supply `/download/android` and
+its metadata route. Missing APKs are reported unavailable. `skill_package_dir`
+packages only SKILL.md, requirements and scripts/references; tests, private keys,
+hidden state and arbitrary workspace files are excluded. `web_dir` defaults to
+the adjacent `monica_relay/web` directory. Capture respects active leases and
+allowed foreground apps, returns a normal asynchronous receipt, and its terminal
+receipt poll releases the console read lease. Settings, pause, identity revoke,
+device/Agent lists, scoped logs and owner PNGs use the real PostgreSQL records.
+
+Product tests use isolated random PostgreSQL schemas, synthetic RSA keys and
+shared explicitly TEST-ONLY interop vectors. They verify OAEP/RS256, registration
+recovery/concurrency, nonce replay, signed PNG/current grant, 101/WS replay,
+console Origin/CSRF/recovery preservation, pause and capture exclusion. These are
+protocol/module checks; actual browser, phone and cloud acceptance are separate.
+
 Authenticated `monica.executor.v1` REST/WSS service using real PostgreSQL. The phone initiates a TLS connection; this module never uses ADB, runs an LLM, sends a WeChat message, or reports a queued command as a completed business task.
 
 The ECS deployment also supports an explicitly selected HTTP/WS development edge at `/monica`, as requested for this installation. Set `MONICA_PUBLIC_SCHEME=http`, enable the phone's HTTP test checkbox, and opt the Agent client in separately. The proxy still uses verified native TLS to this service; public credentials and payloads have no transport encryption in that mode. See the [ECS deployment instructions](../../deploy/phone-relay/deploy.README.md). No connection failure automatically falls back to HTTP.
@@ -13,7 +83,11 @@ The normative contract is [`contracts/phone-executor/v1/CONTRACT.md`](../../cont
 - Authenticated bounded PNG storage/download, validating chunk bounds/CRC/IHDR/IEND without decompressing image data; no public static directory, arbitrary fetch URL, FileResponse or Range parsing.
 - Local CLI administration; generated secrets go to the explicitly specified output file, not routine console output.
 
-## Setup
+## Legacy fixture/service setup
+
+The bearer/bootstrap instructions in this compatibility section are for legacy
+regression fixtures. The default configuration example selects product mode;
+consumer deployments initialize the product above and use console invitations.
 
 Python 3.12 and PostgreSQL 15+ are required. Dependencies are pinned in `requirements.txt`, with the exact tested environment recorded in `requirements.lock`. Use a project-local virtual environment. Schema migrations are idempotent and currently create the initial schema; this is not a production upgrade/migration manager.
 

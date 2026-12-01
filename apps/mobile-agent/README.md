@@ -1,6 +1,39 @@
-# Monica 手机执行器：通知采集、视觉与原生控制
+# Monica 手机连接 App · 0.7.0
 
-Android独立APK，包名`com.monica.agent`，API 30+、arm64-v8a。当前版本0.6.1：手机作为私有云Agent的执行器，提供默认HTTPS/WSS及明确启用的HTTP/WS测试连接、配对凭据加密、通知Outbox/ACK和带租约的单命令执行；保留截图/手势/输入、OCR/OpenCV、已发布页面规则和确定性规则校验；合并原通知工程的系统通知采集、App名单、正文开关、更新/移除事件与私有日志。
+手机端只负责通知采集、本地视觉与执行授权操作；任务规划、模型和调度由外部 Agent 负责。
+
+从控制台添加手机，扫描二维码或粘贴 MONICA2 连接码，再按首页引导开启手机控制、通知访问和中文输入。首页显示连接状态、暂停/恢复、本机授权 App 与真实近期操作；视觉库、原生回归和手动控制入口保留在“高级”。不需要电脑、ADB或手机入站端口。
+
+当前支持 RSA3072 Android Keystore 非导出设备密钥、固定服务端 SPKI 身份、RSA-OAEP SHA256/MGF1-SHA256 邀请注册、RS256 REST 请求与响应验签、WebSocket 101 和所有文本帧验签、channel/replay 防护。没有 bearer/token 认证回退。注册回复丢失时，用户使用同一码重试会复用加密保存的注册原始字节与手机密钥；不会自动重试原生操作。
+
+HTTP 是明确的产品传输选择：初始化时必须确认连接码的 HTTP 边界，界面并列显示“RSA身份已验证 · HTTP内容明文”。RSA验证真实性，不加密HTTP内容，也不能防止主动中间人替换HTTP网页代码、登录流量或下载的网页代码。HTTPS继续正常CA和hostname校验，无自动降级。
+
+本机暂停独立持久化并撤销当前会话；云端不能覆盖。恢复要求新的连接、租约和观察，不重放不确定动作。授权App只能缩小控制台授予的范围。现有帧连续性、锁屏/草稿保护、取消/epoch/fence、原语交接、Outbox ACK与跨绑定隔离机制保留。
+
+## 构建与验证
+
+```powershell
+python apps\vision-benchmark\prepare.py
+python apps\mobile-agent\prepare_vision.py
+python apps\mobile-agent\prepare_relay.py
+& apps\mobile-agent\test_relay.ps1
+& apps\mobile-agent\build.ps1
+```
+
+默认输出 `build/outputs/monica-mobile-agent-release.apk`，包名 `com.monica.agent`，versionCode 8 / versionName 0.7.0，不可调试。构建不安装、不卸载或清除手机数据。`-Debug`仅供开发，不用于消费者下载。
+
+签名复用现已安装App的证书与私钥，`prepare_signing.ps1`将原签名身份导入私密 `build/private/product-signing.p12`，使用随机强密码和私密密码文件；证书DER指纹必须与原证书一致才继续。该目录被Git忽略；Windows设置仅当前用户访问。全新环境必须由所有者安全提供既有签名身份，不能通过生成新证书替代。产品消息签名密钥与APK签名完全独立。
+
+依赖固定版本及SHA256；扫码复用ZXing core 3.5.3/Apache-2.0，许可证随包。发布包排除本地开发CA、测试向量和私钥。Host检查包含纯Java安全/停止回归、共享Python RSA/OAEP双向向量与二维码图像roundtrip；这些不能替代Pixel相机和控制实测。
+
+协议：[PRODUCT_AUTH_V2](../../contracts/phone-executor/PRODUCT_AUTH_V2.md)。构建需要JDK11+、Android Platform34/BuildTools34.0.0；完整复用说明见[第三方说明](third_party/README.md)。
+
+---
+
+## 以下为0.5–0.6开发历史（入口/构建方式以以上0.7说明为准）
+### 历史：手机执行器通知采集、视觉与原生控制
+
+Android独立APK，包名`com.monica.agent`，API 30+、arm64-v8a。0.6.1阶段：手机作为私有云Agent的执行器，提供默认HTTPS/WSS及明确启用的HTTP/WS测试连接、配对凭据加密、通知Outbox/ACK和带租约的单命令执行；保留截图/手势/输入、OCR/OpenCV、已发布页面规则和确定性规则校验；合并原通知工程的系统通知采集、App名单、正文开关、更新/移除事件与私有日志。
 
 手机不创建本地规划器或页面学习模型线程，ModelClient也拒绝模型请求。主界面移除模型设置、目标输入、任务启动和恢复。首次进入执行器模式清理旧模型配置与旧任务恢复检查点，原始证据与页面规则保留。旧规划代码保留为历史，不参与当前运行。
 

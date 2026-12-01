@@ -17,9 +17,11 @@ for executable in docker openssl python3 curl tar flock timeout; do command -v "
 mkdir -p "$root"; chmod 700 "$root"
 exec 9>"$root/deploy.lock"
 flock -n 9 || fail 'Another Monica deployment is running'
-mkdir -p "$root/private" "$root/releases" "$root/backups" "$root/deliveries" "$root/data/artifacts"
+mkdir -p "$root/private" "$root/releases" "$root/backups" "$root/deliveries" "$root/data/artifacts" "$root/data/product-private" "$root/data/downloads"
 chmod 700 "$root/private" "$root/backups" "$root/deliveries"
 chown 10001:10001 "$root/data/artifacts"; chmod 700 "$root/data/artifacts"
+chown 10001:10001 "$root/data/product-private" "$root/data/downloads"
+chmod 700 "$root/data/product-private" "$root/data/downloads"
 if docker volume inspect monica-relay-pg17 >/dev/null 2>&1; then
     [[ -f $root/private/app-password && -f $root/private/admin-password ]] || fail 'Existing PostgreSQL volume requires its original private password files; refusing reset'
 fi
@@ -142,7 +144,9 @@ if [[ $operation == deploy ]]; then
         --mount type=bind,src="$root/private/server.pem",dst=/run/monica/server.pem,readonly
         --mount type=bind,src="$root/private/server-key.pem",dst=/run/monica/server-key.pem,readonly
         --mount type=bind,src="$root/private/upstream-ca.pem",dst=/run/monica/upstream-ca.pem,readonly
-        --mount type=bind,src="$root/data/artifacts",dst=/var/lib/monica/artifacts)
+        --mount type=bind,src="$root/data/artifacts",dst=/var/lib/monica/artifacts
+        --mount type=bind,src="$root/data/product-private",dst=/var/lib/monica/product-private
+        --mount type=bind,src="$root/data/downloads",dst=/var/lib/monica/downloads,readonly)
     chmod 444 "$root/private/server.pem" "$root/private/upstream-ca.pem"
     docker run --pull=never --rm --network monica-relay-db --cap-drop ALL --security-opt no-new-privileges:true \
         --entrypoint python "${mounts[@]}" "monica-relay:$commit" -c '
@@ -156,6 +160,16 @@ except Exception:
 print("Application PostgreSQL role verified: non-superuser, no role/database creation or replication")'
     docker run --pull=never --rm --network monica-relay-db --cap-drop ALL --security-opt no-new-privileges:true \
         "${mounts[@]}" "monica-relay:$commit" migrate
+    # Product signing keys and account setup survive container replacement.
+    # Private output remains on the host and only its CMS ciphertext is returned.
+    if [[ ! -f $root/private/product-initialized ]]; then
+        docker run --pull=never --rm --network monica-relay-db --cap-drop ALL --security-opt no-new-privileges:true \
+            "${mounts[@]}" "monica-relay:$commit" product-init --account owner \
+            --out "/var/lib/monica/product-private/setup-$run_id.json"
+    fi
+    [[ -f $source_dir/monica.apk ]] || fail 'Pinned signed consumer APK is missing'
+    install -m 400 -o 10001 -g 10001 "$source_dir/monica.apk" "$root/data/downloads/monica.apk.new"
+    mv -f -- "$root/data/downloads/monica.apk.new" "$root/data/downloads/monica.apk"
     if exists monica-relay; then
         managed monica-relay || fail 'Relay container name belongs to another owner'
         old="monica-relay-rollback-$run_id"
@@ -298,37 +312,43 @@ EDGE
     else
         [[ $http_status == 200 ]] || fail 'Explicit HTTP /monica health failed; restoring backup'
     fi
-elif [[ $operation == bootstrap ]]; then
-    [[ -f $root/private/installed ]] && managed monica-relay || fail 'Deploy Relay before refreshing enrollment'
+elif [[ $operation == console-setup ]]; then
+    [[ -f $root/private/product-initialized ]] && managed monica-relay || fail 'Deploy the product before recovering setup'
+    cli product-setup-reissue --account owner --out "/var/lib/monica/product-private/setup-$run_id.json"
+else
+    fail 'Legacy enrollment is disabled in product deployments; use the workbench to connect clients'
 fi
 
 bootstrap_created=false
-if [[ $operation == bootstrap || ! -f $root/private/bootstrap-created ]]; then
-    out="bootstrap-$run_id.json"
-    # Read the container tmpfs through a host-local private stdout redirection;
-    # plaintext never reaches terminal/CI/SSH output or an Actions artifact.
-    cli bootstrap --account owner --device pixel6 --packages com.tencent.mm,com.monica.agent --out "/tmp/$out"
-    docker exec monica-relay cat "/tmp/$out" > "$root/private/$out"
-    chmod 600 "$root/private/$out"
-    python3 - "$root/private/$out" "$root/private/input.json" <<'BOOTSTRAP_METADATA'
+setup_created=false
+setup_file="$root/data/product-private/setup-$run_id.json"
+if [[ -f $setup_file ]]; then
+    setup_kind=$(python3 - "$setup_file" <<'SETUP_KIND'
 import json,sys
-with open(sys.argv[1]) as stream: value=json.load(stream)
-with open(sys.argv[2]) as stream: settings=json.load(stream)
-for key in ('base_url','public_scheme','allow_insecure_http','tls_mode'):value[key]=settings[key]
-with open(sys.argv[1],'w') as stream:json.dump(value,stream,indent=2)
-BOOTSTRAP_METADATA
-    openssl cms -encrypt -binary -aes256 -outform DER -in "$root/private/$out" \
-        -out "$delivery/bootstrap.enc" "$recipient" 2>/dev/null || fail 'Bootstrap encryption failed'
-    docker exec monica-relay rm -f "/tmp/$out"
-    bootstrap_created=true
+with open(sys.argv[1]) as stream:value=json.load(stream)
+if isinstance(value.get('setup_token'),str) and value.get('setup_url'):
+    print('setup')
+elif value.get('no_op') is True:
+    print('already-initialized')
+else:
+    sys.exit('Invalid private setup result; contents omitted')
+SETUP_KIND
+)
+    if [[ $setup_kind == setup ]]; then
+        openssl cms -encrypt -binary -aes256 -outform DER -in "$setup_file" \
+            -out "$delivery/setup.enc" "$recipient" 2>/dev/null || fail 'Owner setup delivery encryption failed'
+        setup_created=true
+    fi
+    rm -f -- "$setup_file"
 fi
 cp "$root/private/edge-ca.pem" "$delivery/edge-ca.pem"
-python3 - "$root/private/input.json" "$delivery/deployment.json" "$bootstrap_created" <<'PY'
+python3 - "$root/private/input.json" "$delivery/deployment.json" "$bootstrap_created" "$setup_created" <<'PY'
 import json,sys
 value=json.load(open(sys.argv[1]))
 report={key:value[key] for key in ('operation','commit','run_id','base_url','public_scheme','allow_insecure_http','tls_mode')}
 report.update(bootstrap_created=sys.argv[3]=='true',
-              warning='Relay transport only; external Agent worker and phone pairing are separate')
+              setup_created=sys.argv[4]=='true',
+              warning='HTTP contents remain plaintext; RSA authenticates installed clients. External Agent runtime is separate.')
 with open(sys.argv[2],'w') as stream: json.dump(report,stream,indent=2)
 PY
 docker image inspect --format 'relay_image_id={{.Id}}' "$(docker inspect --format '{{.Image}}' monica-relay)" > "$delivery/image-versions.txt"
@@ -354,6 +374,7 @@ with open(target+'.new','w') as stream:json.dump({key:value[key] for key in ('pu
 os.chmod(target+'.new',0o600);os.replace(target+'.new',target)
 INSTALLED_ENDPOINT
     touch "$root/private/installed"
+    touch "$root/private/product-initialized"
     printf '%s' "$commit" > "$root/private/current-commit"
 fi
 [[ $bootstrap_created == false ]] || touch "$root/private/bootstrap-created"

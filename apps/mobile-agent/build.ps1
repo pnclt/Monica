@@ -1,4 +1,4 @@
-param([string]$SdkRoot = $env:ANDROID_HOME, [string]$JdkRoot)
+param([string]$SdkRoot = $env:ANDROID_HOME, [string]$JdkRoot, [switch]$Debug)
 $ErrorActionPreference = 'Stop'
 if (-not $SdkRoot) { $SdkRoot = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
 if (-not $JdkRoot) {
@@ -36,22 +36,34 @@ Invoke-Checked (Join-Path $JdkRoot 'bin\javac.exe') (@('-J-Duser.language=en','-
 Invoke-Checked (Join-Path $JdkRoot 'bin\jar.exe') @('cf',(Join-Path $stage 'classes.jar'),'-C',(Join-Path $stage 'classes'),'.')
 Invoke-Checked (Join-Path $bt 'd8.bat') (@('--min-api','30','--lib',$platform,'--output',(Join-Path $stage 'dex'),(Join-Path $stage 'classes.jar'))+$libraries)
 Invoke-Checked (Join-Path $bt 'aapt2.exe') @('compile','--dir',(Join-Path $PSScriptRoot 'app\src\main\res'),'-o',(Join-Path $stage 'resources.zip'))
-Invoke-Checked (Join-Path $bt 'aapt2.exe') @('link','-o',(Join-Path $stage 'unsigned.apk'),'-I',$platform,'--manifest',(Join-Path $PSScriptRoot 'app\src\main\AndroidManifest.xml'),
-    '--debug-mode','--min-sdk-version','30','--target-sdk-version','34','--version-code','7','--version-name','0.6.1',(Join-Path $stage 'resources.zip'))
+$linkArgs=@('link','-o',(Join-Path $stage 'unsigned.apk'),'-I',$platform,'--manifest',(Join-Path $PSScriptRoot 'app\src\main\AndroidManifest.xml'),
+    '--min-sdk-version','30','--target-sdk-version','34','--version-code','8','--version-name','0.7.0',(Join-Path $stage 'resources.zip'))
+if($Debug) { $linkArgs+= '--debug-mode' }
+Invoke-Checked (Join-Path $bt 'aapt2.exe') $linkArgs
 Invoke-Checked (Join-Path $JdkRoot 'bin\jar.exe') @('uf',(Join-Path $stage 'unsigned.apk'),'-C',(Join-Path $stage 'dex'),'classes.dex')
-# Ship the upstream license alongside the small adapted gesture helper.
-Invoke-Checked (Join-Path $JdkRoot 'bin\jar.exe') @('uf',(Join-Path $stage 'unsigned.apk'),'-C',(Join-Path $PSScriptRoot 'app\src\main'),'assets')
+# Product builds do not ship environment-bound debug CA trust or private/test vectors.
+$assetStage=Join-Path $stage 'public-assets'
+New-Item -ItemType Directory -Force -Path $assetStage | Out-Null
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app\src\main\assets') -Destination (Join-Path $assetStage 'assets') -Recurse -Force
+$localCa=Join-Path $assetStage 'assets\relay-dev-ca.pem'
+if(-not $Debug -and (Test-Path -LiteralPath $localCa)) { Remove-Item -LiteralPath $localCa }
+Invoke-Checked (Join-Path $JdkRoot 'bin\jar.exe') @('uf',(Join-Path $stage 'unsigned.apk'),'-C',$assetStage,'assets')
 Copy-Item -Path (Join-Path $PSScriptRoot 'build\vision-libs\opencv\jni\arm64-v8a\*.so'),(Join-Path $PSScriptRoot 'build\vision-libs\onnxruntime\jni\arm64-v8a\*.so') -Destination (Join-Path $stage 'vision-package\lib\arm64-v8a') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'build\vision-package\assets') -Destination (Join-Path $stage 'vision-package\assets') -Recurse -Force
 Invoke-Checked (Join-Path $JdkRoot 'bin\jar.exe') @('uf',(Join-Path $stage 'unsigned.apk'),'-C',(Join-Path $stage 'vision-package'),'.')
 Invoke-Checked (Join-Path $bt 'zipalign.exe') @('-f','4',(Join-Path $stage 'unsigned.apk'),(Join-Path $stage 'aligned.apk'))
-$key=Join-Path $PSScriptRoot 'build\debug.keystore'
-if (-not (Test-Path -LiteralPath $key)) {
-    Invoke-Checked (Join-Path $JdkRoot 'bin\keytool.exe') @('-genkeypair','-keystore',$key,'-storepass','android','-keypass','android',
-        '-alias','androiddebugkey','-keyalg','RSA','-keysize','2048','-validity','10000','-dname','CN=Monica Mobile Agent','-noprompt')
+if($Debug) {
+    $key=Join-Path $PSScriptRoot 'build\debug.keystore'
+    if(-not(Test-Path -LiteralPath $key)) { throw 'Existing debug signing identity required; never replace an installed certificate implicitly.' }
+    $apk=Join-Path $output 'monica-mobile-agent-debug.apk'
+    $pass='pass:android'
+} else {
+    & (Join-Path $PSScriptRoot 'prepare_signing.ps1') -JdkRoot $JdkRoot
+    $key=Join-Path $PSScriptRoot 'build\private\product-signing.p12'
+    $pass='file:'+(Join-Path $PSScriptRoot 'build\private\signing-password.txt')
+    $apk=Join-Path $output 'monica-mobile-agent-release.apk'
 }
-$apk=Join-Path $output 'monica-mobile-agent-debug.apk'
-Invoke-Checked (Join-Path $bt 'apksigner.bat') @('sign','--ks',$key,'--ks-pass','pass:android','--key-pass','pass:android',
+Invoke-Checked (Join-Path $bt 'apksigner.bat') @('sign','--ks',$key,'--ks-pass',$pass,
     '--ks-key-alias','androiddebugkey','--out',$apk,(Join-Path $stage 'aligned.apk'))
 Invoke-Checked (Join-Path $bt 'apksigner.bat') @('verify','--verbose',$apk)
 Write-Host "Built: $apk"

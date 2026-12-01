@@ -1,6 +1,20 @@
 # Monica
 
-Monica 的整体项目仓库。当前主线是外部 Agent、私有云 Relay 和 Android 手机执行器；同时保留手机通知采集、系统界面设备桥、端侧视觉基线、页面学习核心和本机会话测试原型。
+Monica 连接外部 Agent、私有云工作台和 Android 手机执行器。Agent 负责规划、记忆与调度；工作台管理账号、设备授权和执行记录；手机负责通知采集、OCR/OpenCV 感知及原生操作。
+
+## 从这里开始
+
+**[打开手机工作台](http://8.136.210.17/monica/)**，首次使用通过管理员私下提供的一次性初始化链接设置账号。登录后添加手机、查看在线状态与真实屏幕，再在“Agent 接入”下载 Skill 和专属邀请。普通用户不需要从脚本、接口 JSON 或调试面板开始。
+
+使用步骤见 **[用户入门](docs/consumer-quickstart.md)**。手机产品界面和签名 APK 说明见[手机端](apps/mobile-agent/README.md)，外部 Agent 的独立初始化见[Skill](integrations/phone-executor/SKILL.md)，维护与账号恢复见[ECS 部署](deploy/phone-relay/deploy.README.md)。
+
+0.7.0 产品接入使用 RSA 初始化：手机私钥在 Android Keystore 中生成，Agent 私钥留在自己的环境；固定服务器指纹后验证请求、响应和 WebSocket 消息。产品部署关闭旧 Bearer 配对入口。协议见[RSA 与产品接口](contracts/phone-executor/PRODUCT_AUTH_V2.md)。
+
+本次 ECS 按所有者要求继续使用 **HTTP/WS**。RSA 验证身份和完整性，**业务内容、网页登录及会话仍以明文传输**；HTTP 网页代码也不受 RSA 保护。服务器内部 TLS 与公网 HTTP 分段独立。默认 HTTPS 接入仍受支持。
+
+## 工程与历史验证
+
+以下保留前阶段 0.6.1 的工程验收及历史原型。当前消费者入口、账号初始化和 RSA 接入以上方 0.7.0 说明为准。
 
 最新方向：**外部 Agent → 私有云 Relay → Android 手机执行器**。手机负责通知/页面数据采集、OCR/OpenCV和原生操作，不运行模型或任务规划；规划、上下文、记忆及调度交给外部 Agent。手机主动建立网络连接，日常执行不经 ADB。默认使用 HTTPS/WSS；用户指定的 HTTP/WS 测试入口需要部署、手机和客户端分别显式启用，数据无传输加密。Relay 本身也不运行模型或定时任务 worker。
 

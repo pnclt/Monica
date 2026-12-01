@@ -15,6 +15,14 @@ import urllib.parse
 import urllib.request
 import uuid
 
+if sys.version_info < (3, 10):
+    raise SystemExit('Python 3.12 recommended (minimum 3.10); install the Skill requirements first')
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+try:
+    import rsa_auth
+except ModuleNotFoundError:
+    raise SystemExit('Install dependencies: python -m pip install -r requirements.lock') from None
+
 PROTOCOL = 'monica.executor.v1'
 LIMIT = 32 * 1024 * 1024
 COMMAND_LIMIT = 256 * 1024
@@ -154,18 +162,6 @@ def validate_command(value, device, now_ms=None):
     return value
 
 
-def token_from_file(path):
-    path=Path(path)
-    if path.stat().st_size>65536: raise ValueError('Agent token file exceeds 64 KiB')
-    raw=path.read_text(encoding='utf-8-sig').strip()
-    if raw.startswith('{'):
-        value=parse_json(raw)
-        found=[value[k] for k in ('agent_token','agent_key','api_key','token') if k in value]
-        if len(found)!=1 or not isinstance(found[0],str): raise ValueError('Agent token JSON must contain one agent_token/agent_key/api_key/token')
-        return found[0]
-    return raw
-
-
 def load_lease(value, now_ms=None):
     if not isinstance(value,dict): raise ValueError('Expected lease object')
     lease_id=identifier(value.get('lease_id'),'lease ID',True)
@@ -220,53 +216,47 @@ def build_command(device, lease, name, parameters=None, observation=None, ttl_ms
 
 
 class Client:
-    def __init__(self, base, token, device='', allow_local_http=False, ca_file=None, direct=False, timeout=30, allow_insecure_http=False):
-        if not isinstance(allow_insecure_http,bool): raise ValueError('allow_insecure_http must be boolean')
-        parsed=urllib.parse.urlsplit(base)
-        if not parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment or parsed.scheme not in ('https','http'): raise ValueError('Invalid relay base URL')
-        if parsed.scheme=='http':
-            if not (allow_insecure_http or (allow_local_http and parsed.hostname in ('127.0.0.1','localhost','::1'))): raise ValueError('HTTPS required; HTTP needs explicit --allow-insecure-http (loopback tests may use --allow-local-http)')
-            if ca_file: raise ValueError('HTTP cannot use a CA file; remove the CA setting or use HTTPS')
-        if not isinstance(token,str) or not token.strip() or any(ord(c)<33 or ord(c)>126 for c in token): raise ValueError('Set valid Agent token environment or private token file')
+    """Product RSA client. No token/bearer mode or authentication downgrade."""
+    def __init__(self, base, identity, device='', ca_file=None, direct=False, timeout=30, allow_insecure_http=False, transport=None):
+        if not isinstance(identity,rsa_auth.Identity): raise ValueError('RSA v2 identity required; run init (legacy tokens are not supported)')
         if device: identifier(device,'device ID')
-        if not 0<timeout<=120: raise ValueError('Request timeout must be 0..120 seconds')
-        self.base,self.token,self.device,self.timeout=base.rstrip('/'),token,device,timeout
-        context=ssl.create_default_context()
-        if ca_file: context.load_verify_locations(cafile=str(ca_file))
-        handlers=[NoRedirect(),urllib.request.HTTPSHandler(context=context)]
-        if direct: handlers.append(urllib.request.ProxyHandler({}))
-        self.opener=urllib.request.build_opener(*handlers)
+        self.identity,self.device,self.timeout=identity,device,timeout
+        self.transport=transport or rsa_auth.Transport(base,allow_insecure_http,ca_file,direct,timeout)
+        self.base=self.transport.base
+
+    @classmethod
+    def from_state(cls,path=None,device='',ca_file=None,direct=False):
+        config,identity,transport=rsa_auth.load_state(path,ca_file,direct)
+        return cls(config['server_url'],identity,device,transport=transport)
 
     def path(self, suffix=''):
-        if not self.device: raise ValueError('Set MONICA_DEVICE_ID for this operation')
+        if not self.device: raise ValueError('Select a device with --device or MONICA_DEVICE_ID')
         return '/v1/devices/'+urllib.parse.quote(self.device,safe='')+suffix
 
     def request(self, method, path, payload=None, binary=False, command_id=None, timeout=None):
-        if not path.startswith('/v1/') or urllib.parse.urlsplit(path).netloc: raise ValueError('Only Relay API paths accepted')
+        if method not in ('GET','POST','DELETE','HEAD') or not path.startswith('/v1/'): raise ValueError('Only Relay API methods/paths accepted')
         if payload is not None: finite(payload)
-        raw=None if payload is None else json.dumps(payload,allow_nan=False).encode('utf8')
-        if raw is not None and len(raw)>COMMAND_LIMIT: raise ValueError('Request body exceeds 256 KiB')
-        headers={'Authorization':'Bearer '+self.token,'Accept':'image/png' if binary else 'application/json'}
-        if raw is not None: headers['Content-Type']='application/json'
-        req=urllib.request.Request(self.base+path,data=raw,headers=headers,method=method);mutating=method not in ('GET','HEAD')
+        raw=b'' if payload is None else json.dumps(payload,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf8')
+        if len(raw)>COMMAND_LIMIT: raise ValueError('Request body exceeds 256 KiB')
+        mutating=method not in ('GET','HEAD')
         try:
-            with self.opener.open(req,timeout=self.timeout if timeout is None else timeout) as response:
-                value=response.read(LIMIT+1)
-                if len(value)>LIMIT: raise RelayError('Relay response exceeds 32 MiB','invalid_response',uncertain=mutating,command_id=command_id)
-                if binary:
-                    if not value.startswith(b'\x89PNG\r\n\x1a\n'): raise RelayError('Expected PNG artifact','invalid_response')
-                    return value
-                try: return parse_json(value.decode('utf8'))
-                except (ValueError,UnicodeError): raise RelayError('Invalid finite JSON response','invalid_response',uncertain=mutating,command_id=command_id) from None
-        except urllib.error.HTTPError as error:
+            proof,jti=self.identity.proof(method,path,raw)
+            status,value,headers=self.transport.exchange(method,path,raw,'MonicaRSA '+proof,LIMIT,timeout)
+            self.identity.response(headers.get('X-Monica-Response'),jti,status,value)
+        except rsa_auth.AuthError as error:
+            raise RelayError(str(error)+'; request was not retried','authentication_error',uncertain=mutating,command_id=command_id) from None
+        if not 200<=status<300:
             code='http_error'
             try:
-                data=parse_json(error.read(16385).decode('utf8'));candidate=data.get('error',{}).get('code')
-                if candidate in KNOWN_ERRORS: code=candidate
-            except (ValueError,UnicodeError,AttributeError,TypeError): pass
-            raise RelayError('Relay HTTP %d (%s); request was not retried'%(error.code,code),code,error.code,mutating and error.code>=500,command_id) from None
-        except (urllib.error.URLError,TimeoutError,OSError):
-            raise RelayError('Relay connection failed; request was not retried','connection_error',uncertain=mutating,command_id=command_id) from None
+                data=parse_json(value.decode('utf8'));candidate=data.get('error',{}).get('code')
+                if isinstance(candidate,str) and candidate in KNOWN_ERRORS:code=candidate
+            except (ValueError,UnicodeError,AttributeError,TypeError):pass
+            raise RelayError('Signed Relay HTTP %d (%s); request was not retried'%(status,code),code,status,mutating and status>=500,command_id)
+        if binary:
+            if not value.startswith(b'\x89PNG\r\n\x1a\n'):raise RelayError('Expected PNG artifact','invalid_response')
+            return value
+        try:return parse_json(value.decode('utf8'))
+        except (ValueError,UnicodeError):raise RelayError('Invalid finite JSON response','invalid_response',uncertain=mutating,command_id=command_id) from None
 
     def devices(self): return self.request('GET','/v1/devices')
 
@@ -343,14 +333,20 @@ class Client:
 
 
 def main():
+    import getpass
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--allow-local-http',action='store_true',help='Loopback mock/development only')
-    parser.add_argument('--allow-insecure-http',action='store_true',help='Explicit HTTP opt-in; credentials and payloads travel without transport encryption')
-    parser.add_argument('--ca-file',type=Path,help='Additional trusted CA; hostname validation stays enabled')
-    parser.add_argument('--token-file',type=Path,help='Private Agent token file, not the token value')
-    parser.add_argument('--direct',action='store_true',help='Explicitly connect without environment proxies')
+    parser.add_argument('--state-dir',type=Path,help='Private local RSA identity directory, outside the Skill')
+    parser.add_argument('--device',default=os.environ.get('MONICA_DEVICE_ID',''))
+    parser.add_argument('--allow-insecure-http',action='store_true',help='Explicit HTTP opt-in; payloads remain plaintext')
+    parser.add_argument('--ca-file',type=Path,help='Additional trusted CA for HTTPS only')
+    parser.add_argument('--direct',action='store_true',help='Explicit direct connection without environment proxies')
     sub=parser.add_subparsers(dest='operation',required=True)
-    sub.add_parser('devices');sub.add_parser('capabilities')
+    init=sub.add_parser('init',help='Connect once with a console Agent invitation')
+    init.add_argument('--invitation-file',type=Path);init.add_argument('--name',default='Codex')
+    init.add_argument('--allow-insecure-http',action='store_true',default=argparse.SUPPRESS)
+    sub.add_parser('status');sub.add_parser('devices');sub.add_parser('capabilities')
+    capture=sub.add_parser('capture',help='Acquire a short read lease, capture, verify and save PNG, then release')
+    capture.add_argument('--device',default=argparse.SUPPRESS);capture.add_argument('--package');capture.add_argument('--out',type=Path,required=True)
     events=sub.add_parser('events');events.add_argument('--after',default='');events.add_argument('--out',type=Path)
     leases=sub.add_parser('lease').add_subparsers(dest='lease_operation',required=True)
     acquire=leases.add_parser('acquire');acquire.add_argument('--job-id',required=True);acquire.add_argument('--target-package',required=True);acquire.add_argument('--ttl-ms',type=int,default=90000);acquire.add_argument('--out',type=Path)
@@ -360,48 +356,91 @@ def main():
     submit=sub.add_parser('submit');submit.add_argument('--request-file',type=Path,required=True);submit.add_argument('--wait',action='store_true');submit.add_argument('--timeout',type=float,default=120);submit.add_argument('--poll-interval',type=float,default=1);submit.add_argument('--out',type=Path)
     for name in ('result','cancel','wait'):
         p=sub.add_parser(name);p.add_argument('--command-id',required=True);p.add_argument('--out',type=Path)
-        if name=='wait': p.add_argument('--timeout',type=float,default=120);p.add_argument('--poll-interval',type=float,default=1)
+        if name=='wait':p.add_argument('--timeout',type=float,default=120);p.add_argument('--poll-interval',type=float,default=1)
     artifact=sub.add_parser('artifact');artifact.add_argument('--artifact-id',required=True);artifact.add_argument('--out',type=Path,required=True);artifact.add_argument('--expected-sha256')
-    args=parser.parse_args();device=os.environ.get('MONICA_DEVICE_ID','')
-    if args.operation=='build':
+    args=parser.parse_args();device=args.device
+    state=rsa_auth.state_path(args.state_dir)
+    ca=args.ca_file or os.environ.get('MONICA_RELAY_CA_FILE');direct=args.direct or os.environ.get('MONICA_RELAY_DIRECT')=='1'
+    if args.operation=='init':
+        raw=args.invitation_file.read_bytes() if args.invitation_file else getpass.getpass('Paste MONICA2 Agent connection code (hidden): ')
+        result=rsa_auth.initialize(raw,state,args.name,args.allow_insecure_http or os.environ.get('MONICA_ALLOW_INSECURE_HTTP')=='1',ca,direct)
+    elif args.operation=='build':
         params=read_json(args.parameters_file) if args.parameters_file else None
         source=read_json(args.observation_file,LIMIT) if args.observation_file else None
         result=build_command(device,read_json(args.lease_file),args.name,params,source,args.ttl_ms,args.command_id);write_json(args.out,result)
+    elif args.operation=='status' and not (state/'agent.json').is_file():
+        result={'initialized':False,'next_step':'Download an Agent invitation from the console and run init --invitation-file PATH'}
     else:
-        token_file=args.token_file or os.environ.get('MONICA_RELAY_AGENT_TOKEN_FILE')
-        token=token_from_file(token_file) if token_file else os.environ.get('MONICA_RELAY_AGENT_TOKEN','')
-        client=Client(os.environ.get('MONICA_RELAY_URL',''),token,device,args.allow_local_http,args.ca_file or os.environ.get('MONICA_RELAY_CA_FILE'),args.direct or os.environ.get('MONICA_RELAY_DIRECT')=='1',allow_insecure_http=args.allow_insecure_http or os.environ.get('MONICA_ALLOW_INSECURE_HTTP')=='1')
-        if args.operation=='devices': result=client.devices()
-        elif args.operation=='capabilities': result=client.capabilities()
-        elif args.operation=='events': result=client.events(args.after)
-        elif args.operation=='lease':
-            if args.lease_operation=='acquire': result=client.acquire_lease(args.job_id,args.target_package,args.ttl_ms)
-            elif args.lease_operation=='renew': result=client.renew_lease(args.lease_id,args.ttl_ms)
-            else: result=client.release_lease(args.lease_id)
-        elif args.operation=='submit':
-            command=read_json(args.request_file);result=client.submit(command)
-            if args.out: write_json(args.out,result)
-            if args.wait:
-                progress=(lambda receipt:write_json(args.out,receipt)) if args.out else None
-                result=client.wait(command['command_id'],args.timeout,args.poll_interval,progress)
-        elif args.operation=='artifact':
-            value=client.artifact(args.artifact_id);sha=hashlib.sha256(value).hexdigest()
-            if args.expected_sha256 and sha!=args.expected_sha256: raise ValueError('Artifact SHA256 mismatch')
-            with args.out.open('xb') as stream: stream.write(value)
-            result={'saved':str(args.out.resolve()),'bytes':len(value),'sha256':sha}
-        elif args.operation=='result': result=client.result(args.command_id)
-        elif args.operation=='cancel': result=client.cancel(args.command_id)
+        client=Client.from_state(state,device,ca,direct)
+        if args.operation in ('devices','status'):
+            devices=client.devices()
+            result=devices if args.operation=='devices' else {'initialized':True,'server_url':client.base,'identity_id':client.identity.identity_id,'authentication':'monica.auth.v2','transport':'http-plaintext' if client.base.startswith('http:') else 'https','devices':devices.get('devices',[])}
         else:
-            progress=(lambda receipt:write_json(args.out,receipt)) if args.out else None
-            result=client.wait(args.command_id,args.timeout,args.poll_interval,progress)
-        if getattr(args,'out',None) and args.operation!='artifact': write_json(args.out,result)
+            if not client.device:
+                devices=client.devices().get('devices',[])
+                if len(devices)!=1:raise ValueError('Choose a phone with --device after listing devices')
+                client.device=identifier(devices[0]['device_id'],'device ID')
+            if args.operation=='capabilities':result=client.capabilities()
+            elif args.operation=='capture':result=capture_once(client,state,args.package,args.out)
+            elif args.operation=='events':result=client.events(args.after)
+            elif args.operation=='lease':
+                if args.lease_operation=='acquire':result=client.acquire_lease(args.job_id,args.target_package,args.ttl_ms)
+                elif args.lease_operation=='renew':result=client.renew_lease(args.lease_id,args.ttl_ms)
+                else:result=client.release_lease(args.lease_id)
+            elif args.operation=='submit':
+                command=read_json(args.request_file);result=client.submit(command)
+                if args.out:write_json(args.out,result)
+                if args.wait:result=client.wait(command['command_id'],args.timeout,args.poll_interval,(lambda r:write_json(args.out,r)) if args.out else None)
+            elif args.operation=='artifact':
+                value=client.artifact(args.artifact_id);digest=hashlib.sha256(value).hexdigest()
+                if args.expected_sha256 and digest!=args.expected_sha256:raise ValueError('Artifact SHA256 mismatch')
+                with args.out.open('xb') as stream:stream.write(value)
+                result={'saved':str(args.out.resolve()),'bytes':len(value),'sha256':digest}
+            elif args.operation=='result':result=client.result(args.command_id)
+            elif args.operation=='cancel':result=client.cancel(args.command_id)
+            else:result=client.wait(args.command_id,args.timeout,args.poll_interval,(lambda r:write_json(args.out,r)) if args.out else None)
+            if getattr(args,'out',None) and args.operation not in ('artifact','capture'):write_json(args.out,result)
     print(json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False))
     return 2 if isinstance(result,dict) and result.get('execution_status') in TERMINAL_STATES-{'executed'} else 0
 
 
+def capture_once(client,state,package,out):
+    if out.exists():raise ValueError('Capture destination already exists')
+    caps=client.capabilities()
+    if 'capture' not in caps['commands']:raise ValueError('Phone does not advertise capture; check its connection and permissions')
+    if not package:
+        allowed=caps.get('allowed_packages',[])
+        if len(allowed)!=1:raise ValueError('Choose --package from the phone capability allowed_packages')
+        package=allowed[0]
+    work=Path(state)/'receipts';work.mkdir(exist_ok=True);rsa_auth.protect(work,True)
+    lease=client.acquire_lease('capture-'+uuid.uuid4().hex,package,90000)
+    command=build_command(client.device,lease,'capture');request_file=work/(command['command_id']+'-command.json');receipt_file=work/(command['command_id']+'-receipt.json')
+    try:
+        rsa_auth.private_write(request_file,rsa_auth.json_bytes(command))
+        client.submit(command)
+        receipt=client.wait(command['command_id'],60,.25,lambda r:rsa_auth.private_write(receipt_file,rsa_auth.json_bytes(r)))
+        if receipt['execution_status']!='executed':return receipt
+        frame=observation_result(receipt,client.device)['frame'];png=client.artifact(frame['artifact_id'])
+        if hashlib.sha256(png).hexdigest()!=frame['sha256']:raise RelayError('Artifact SHA256 mismatch','invalid_response',command_id=command['command_id'])
+        with out.open('xb') as stream:stream.write(png)
+        return {'execution_status':'executed','device_id':client.device,'command_id':command['command_id'],'saved':str(out.resolve()),'sha256':frame['sha256'],'receipt_file':str(receipt_file)}
+    finally:
+        # Keep the original command identity/error if releasing also fails; never retry either mutation.
+        failure=sys.exc_info()[1]
+        try:client.release_lease(lease['lease_id'])
+        except RelayError as release_error:
+            if failure is None:
+                release_error.command_id=command['command_id'];raise
+            if isinstance(failure,RelayError):failure.args=(str(failure)+'; lease release also failed; check original command and lease',)
+
+
 if __name__=='__main__':
-    try: sys.exit(main())
+    for stream in (sys.stdout,sys.stderr):
+        if hasattr(stream,'reconfigure'):stream.reconfigure(encoding='utf-8')
+    try:sys.exit(main())
     except RelayError as error:
         print(json.dumps(error.as_dict(),ensure_ascii=False),file=sys.stderr);sys.exit(1)
+    except rsa_auth.AuthError as error:
+        print(json.dumps({'error':{'code':'authentication_error','message':str(error),'mutation_retried':False}},ensure_ascii=False),file=sys.stderr);sys.exit(1)
     except (ValueError,OSError,TypeError) as error:
         print(json.dumps({'error':{'code':'client_error','message':str(error),'mutation_retried':False}},ensure_ascii=False),file=sys.stderr);sys.exit(1)

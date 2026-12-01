@@ -23,3 +23,9 @@
 - The OkHttp public-suffix resource carries its upstream NOTICE and MPL-2.0 text. Both are shipped in `assets/licenses/` alongside the Apache license texts. Okio and annotations license declarations were checked in their Maven POMs; standard Apache text is included.
 - `assets/relay-dev-ca.pem` is the coordinating developer's public development CA certificate. It contains no private key. Pairing UI explicitly shows this optional private CA, and the dedicated TrustStore still keeps hostname verification. Clear this field for a publicly trusted production relay; do not deploy the debug certificate as a universal trust exception.
 - `org.json:json:20240303` is only a host security-test dependency, SHA256 `3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed`; it is not in the APK or network dependency list.
+
+## 0.7.0 QR and RSA product transport
+
+- ZXing core 3.5.3, Apache-2.0, pinned Maven JAR SHA256 in relay-dependencies.json. Camera previews are decoded in memory with QRCodeMultiReader, never saved; paste fallback is available. ZXing-LICENSE is shipped in assets/licenses/.
+- Product RSA uses Android/JCA providers (Keystore SHA256withRSA/PKCS1 signatures, OAEP explicit SHA256 and MGF1-SHA256); no custom crypto primitive. Cross-language public test vectors remain in tests/build paths and never enter the APK.
+- Product release builds exclude the optional environment-bound relay-dev-ca.pem; the connection UI only uses an owner-entered private HTTPS CA.

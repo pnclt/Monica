@@ -1,68 +1,37 @@
 package com.monica.agent;
-
 import android.app.*;
 import android.content.*;
 import android.os.*;
 import android.text.InputType;
 import android.widget.*;
 import org.json.*;
-import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 
-/** Explicit owner pairing and connection controls. Secrets are never shown in status or logs. */
+/** QR/paste initialization, pinned RSA enrollment and an explicit HTTP boundary. */
 public final class RelaySettingsActivity extends Activity {
-    private final ExecutorService network=Executors.newSingleThreadExecutor();
-    private final Handler handler=new Handler(Looper.getMainLooper());
-    private TextView status;private EditText url,code,name,ca,packages;private CheckBox allowHttp;private Button pair;
-    private final Runnable refresh=new Runnable() { public void run() { update();handler.postDelayed(this,1500); } };
-    @Override public void onCreate(Bundle saved) {
-        super.onCreate(saved);LinearLayout body=Ui.column(this);ScrollView scroll=new ScrollView(this);scroll.addView(body);setContentView(scroll);
-        body.addView(Ui.text(this,"私有云配对与连接",25));body.addView(Ui.text(this,"手机主动连接Relay，默认HTTPS/WSS；HTTP/WS仅在明确勾选测试模式后使用，无传输加密。模型与任务规划仍在外部Agent，配对凭据加密保存在手机。",14));
-        status=Ui.text(this,"",14);body.addView(status);
-        url=field(body,"服务地址（默认HTTPS，可带/monica，不含/v1）",true);allowHttp=new CheckBox(this);allowHttp.setText("允许 HTTP 测试连接（无传输加密）");allowHttp.setSaveEnabled(false);allowHttp.setChecked(false);body.addView(allowHttp);code=field(body,"一次性配对码",true);code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        name=field(body,"设备名称",true);name.setText(Build.MODEL);packages=field(body,"允许控制的App包名，逗号分隔",false);packages.setText("com.tencent.mm,com.monica.agent");
-        ca=field(body,"可信CA：PEM或base64 DER；公网可信HTTPS或HTTP测试留空",false);ca.setMaxLines(3);
-        try {
-            RelayConfig current=RelayConfig.load(this);if(current!=null) { url.setText(current.baseUrl);packages.setText(current.packages);ca.setText(current.ca);allowHttp.setChecked(current.allowInsecureHttp); }
-            else try(InputStream in=getAssets().open("relay-dev-ca.pem");ByteArrayOutputStream out=new ByteArrayOutputStream()) { byte[] b=new byte[2048];int n;while((n=in.read(b))!=-1)out.write(b,0,n);ca.setText(new String(out.toByteArray(),StandardCharsets.US_ASCII)); }catch(FileNotFoundException ignored) { }
-        }catch(Exception e) { Toast.makeText(this,"旧配对配置无法读取，请清除后重新配对",Toast.LENGTH_LONG).show(); }
-        pair=Ui.button(this,body,"配对设备",v->pair());
-        Ui.button(this,body,"启动云端连接",v->startConnection());
-        Ui.button(this,body,"停止云端连接",v->RelayConnectionService.stopNow(this));
-        Ui.button(this,body,"解除配对",v->new AlertDialog.Builder(this).setMessage("清除设备凭据和待上传事件/指令账本；原通知调试日志保留。之后需要新配对码。").setNegativeButton("取消",null).setPositiveButton("解除配对",(d,w)->{
-            RelayConnectionService.stopNow(this);getSharedPreferences("relay",0).edit().clear().commit();RelayStore.get(this).resetPairing();pair.setEnabled(true);code.setText("");allowHttp.setChecked(false);url.setText("");ca.setText("");update();
-        }).show());
-        body.addView(Ui.text(this,"本地停止连接会撤销当前控制会话。服务端可撤销身份/租约；合法凭据也不能绕过锁屏、撤权、来源帧和已有草稿检查。",13));
+    private final ExecutorService network=Executors.newSingleThreadExecutor();private EditText code,ca;private TextView status;private Button connect;private CheckBox consent;
+    @Override public void onCreate(Bundle state) { super.onCreate(state);render(); }
+    private void render() {
+        LinearLayout body=Ui.column(this);ScrollView scroll=new ScrollView(this);scroll.addView(body);setContentView(scroll);body.addView(Ui.text(this,"连接手机",27));status=Ui.text(this,"",14);status.setVisibility(android.view.View.GONE);status.addTextChangedListener(new android.text.TextWatcher() { public void beforeTextChanged(CharSequence s,int start,int count,int after) { }public void onTextChanged(CharSequence s,int start,int before,int count) { status.setVisibility(s.length()==0?android.view.View.GONE:android.view.View.VISIBLE); }public void afterTextChanged(android.text.Editable s) { } });body.addView(status);
+        RelayConfig current=null;try { current=RelayConfig.load(this); }catch(Exception ignored) { }
+        if(current!=null) {
+            LinearLayout details=Ui.card(this,body);details.addView(Ui.text(this,"连接已初始化",20));details.addView(Ui.text(this,current.baseUrl,14));details.addView(Ui.text(this,"✓ RSA身份已验证 · "+(current.baseUrl.startsWith("http:")?"HTTP内容明文":"HTTPS传输加密")+"\n设备密钥由Android安全保存，不会上传。",14));
+            if(current.baseUrl.startsWith("http:"))body.addView(Ui.text(this,"当前为HTTP：消息已签名并固定服务身份；内容和网页登录流量没有传输加密，无法防止主动中间人替换HTTP网页代码。",14));
+            Ui.primary(this,body,"连接服务",v->startConnection());Ui.secondary(this,body,"断开连接",v->{RelayConnectionService.stopNow(this);status.setText("已断开连接");});
+            Ui.danger(this,body,"重新初始化",v->new AlertDialog.Builder(this).setTitle("解除当前连接？").setMessage("清除本机连接与待上传队列。历史本地日志保留，需要新连接码。不删除其他手机数据。").setNegativeButton("取消",null).setPositiveButton("解除连接",(d,w)->{try { RelayConfig cfg=RelayConfig.load(this);RelayConnectionService.stopNow(this);if(cfg!=null)ProductKeys.delete(cfg.keyAlias);ProductEnrollment.cancelPending(this);getSharedPreferences("relay",0).edit().clear().commit();getSharedPreferences("product",0).edit().clear().commit();RelayStore.get(this).resetPairing();render(); }catch(Exception e) { status.setText("解除失败，请重试"); }}).show());return;
+        }
+        body.addView(Ui.text(this,"在控制台添加手机，扫描连接二维码即可。连接码5分钟内有效。",16));LinearLayout form=Ui.card(this,body);Ui.primary(this,form,"扫描连接二维码",v->startActivityForResult(new Intent(this,QrScanActivity.class),71));form.addView(Ui.text(this,"或粘贴连接码",14));
+        code=new EditText(this);code.setHint("粘贴MONICA2连接码");code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD|InputType.TYPE_TEXT_FLAG_MULTI_LINE);code.setMinLines(2);code.setSaveEnabled(false);form.addView(code);Ui.productField(this,code);
+        consent=new CheckBox(this);consent.setText("使用HTTP时，我已了解内容无传输加密");consent.setTextSize(13);consent.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.PURPLE));consent.setPadding(0,Ui.dp(this,8),0,Ui.dp(this,8));consent.setSaveEnabled(false);form.addView(consent);connect=Ui.primary(this,form,"连接并初始化",v->enroll());
+        ca=new EditText(this);ca.setHint("可信CA PEM或base64 DER（HTTP留空）");ca.setSaveEnabled(false);ca.setMaxLines(3);ca.setVisibility(android.view.View.GONE);Ui.link(this,body,"高级：私有HTTPS证书",v->ca.setVisibility(ca.getVisibility()==android.view.View.GONE?android.view.View.VISIBLE:android.view.View.GONE));body.addView(ca);Ui.productField(this,ca);
+        TextView boundary=Ui.text(this,"RSA验证身份，HTTP内容仍为明文；HTTP网页登录和下载的网页代码也不受传输加密保护。",13);boundary.setTextColor(android.graphics.Color.rgb(113,115,131));body.addView(boundary);
     }
-    private EditText field(LinearLayout body,String hint,boolean single) { EditText v=new EditText(this);v.setHint(hint);v.setSingleLine(single);v.setSaveEnabled(false);body.addView(v);return v; }
-    private void pair() {
-        try {
-            if(RelayConfig.load(this)!=null)throw new IllegalStateException("已配对；更换服务前请先解除配对");
-            RelayConfig draft=new RelayConfig(url.getText().toString(),"","",ca.getText().toString(),packages.getText().toString(),allowHttp.isChecked());String pairing=code.getText().toString().trim(),deviceName=name.getText().toString().trim();
-            if(pairing.isEmpty()||pairing.length()>512||deviceName.isEmpty()||deviceName.length()>200)throw new IllegalArgumentException("配对码或设备名称格式不正确");String pairingTicket=RelayStore.get(this).beginPairing();pair.setEnabled(false);status.setText("配对中……");
-            network.execute(()->{
-                try {
-                    okhttp3.OkHttpClient client=draft.client();JSONObject reply;
-                    try { reply=RelayConfig.post(client,draft.baseUrl+"/v1/enrollment/claim",Json.obj("protocol",RelayConfig.PROTOCOL,"pairing_code",pairing,"install_id",RelayStore.get(this).installId(),"device_name",deviceName),null); }
-                    finally { client.connectionPool().evictAll();client.dispatcher().executorService().shutdown(); }
-                    if(!RelayConfig.PROTOCOL.equals(reply.getString("protocol"))||!reply.getString("device_id").matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,95}"))throw new IllegalStateException("配对回复身份不匹配");
-                    RelayConfig paired=new RelayConfig(draft.baseUrl,reply.getString("device_id"),reply.getString("device_credential"),draft.ca,draft.packages,draft.allowInsecureHttp);
-                    handler.post(()->{
-                        if(isFinishing()||isDestroyed()||!RelayStore.get(this).pairingCurrent(pairingTicket))return;
-                        try { paired.save(this);if(!RelayStore.get(this).activatePairing(pairingTicket,paired.deviceId))throw new IllegalStateException("配对代次已改变");code.setText("");pair.setEnabled(true);update();Toast.makeText(this,"配对成功，可以启动连接",Toast.LENGTH_LONG).show(); }
-                        catch(Exception error) { getSharedPreferences("relay",0).edit().clear().commit();pair.setEnabled(true);status.setText("配对状态保存失败，请重新配对"); }
-                    });
-                }catch(Exception e) { handler.post(()->{if(isFinishing()||isDestroyed()||!RelayStore.get(this).pairingCurrent(pairingTicket))return;pair.setEnabled(true);status.setText("配对失败：请检查服务、传输配置与配对码。响应丢失时请管理员重新配对；未自动重试。");}); }
-            });
+    private void enroll() {
+        try { if(RelayConfig.load(this)!=null)throw new IllegalStateException("手机已初始化");String connectionCode=code.getText().toString().trim(),trustedCa=ca.getText().toString().trim();ProductCrypto.Invitation invite=new ProductCrypto.Invitation(connectionCode);if(invite.http&&!consent.isChecked())throw new IllegalArgumentException("请先确认HTTP传输说明");RelayEndpoint.checkCa(invite.base,trustedCa);connect.setEnabled(false);status.setText("正在生成手机密钥并验证服务身份…");
+            network.execute(()->{try { ProductEnrollment enrollment=ProductEnrollment.prepare(this,connectionCode,Build.MODEL);RelayConfig cfg=enrollment.register(trustedCa);runOnUiThread(()->{if(isFinishing()||isDestroyed()||!RelayStore.get(this).pairingCurrent(enrollment.ticket))return;try { cfg.save(this);if(!RelayStore.get(this).activatePairing(enrollment.ticket,cfg.deviceId))throw new IllegalStateException();getSharedPreferences("enrollment-v2",0).edit().clear().commit();getSharedPreferences("product",0).edit().putBoolean("control_paused",false).commit();code.setText("");java.util.HashSet<String> notificationApps=new java.util.HashSet<>(java.util.Arrays.asList(cfg.packages.split(",")));notificationApps.remove(getPackageName());notificationApps.remove("");new MonitorSettings(this).savePackages(notificationApps);startConnection();render(); }catch(Exception e) { status.setText("连接保存失败，请重新初始化");connect.setEnabled(true); }}); }catch(Exception e) { runOnUiThread(()->{if(isFinishing()||isDestroyed())return;status.setText(e instanceof SecurityException?"服务身份或消息验签失败，已拒绝连接":"初始化未完成。请检查网络和连接码；回复丢失可用同一码重试。不会切换为旧认证方式。");connect.setEnabled(true);}); }});
         }catch(Exception e) { Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show(); }
     }
-    private void startConnection() {
-        try { if(RelayConfig.load(this)==null)throw new IllegalStateException("请先配对");if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},31);startForegroundService(new Intent(this,RelayConnectionService.class)); }
-        catch(Exception e) { Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show(); }
-    }
-    private void update() { try { RelayConfig cfg=RelayConfig.load(this);status.setText("设备："+(cfg==null?"未配对":cfg.deviceId)+"\n传输："+(cfg==null?"尚未配置":cfg.baseUrl.startsWith("http:")?"HTTP/WS测试（无传输加密）":"HTTPS/WSS")+"\n连接："+RelayConnectionService.status+"\n待上传异常："+RelayStore.get(this).meta("storage_error","无")); }catch(Exception e) { status.setText("配对配置读取失败"); } }
-    @Override protected void onResume() { super.onResume();handler.post(refresh); }
-    @Override protected void onPause() { handler.removeCallbacks(refresh);super.onPause(); }
+    private void startConnection() { try { if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},31);startForegroundService(new Intent(this,RelayConnectionService.class));status.setText("正在连接；请返回首页完成手机授权"); }catch(Exception e) { status.setText("连接暂时无法启动，请重试"); } }
+    @Override protected void onActivityResult(int request,int result,Intent data) { super.onActivityResult(request,result,data);if(request==71&&result==RESULT_OK&&data!=null&&code!=null) { code.setText(data.getStringExtra("connection_code"));status.setText("已读取连接码，请确认传输说明后初始化"); } }
     @Override protected void onDestroy() { network.shutdown();super.onDestroy(); }
 }

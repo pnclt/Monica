@@ -1,5 +1,44 @@
 # ECS Relay deployment
 
+## Product workbench (0.7.0)
+
+The public entry `/monica/` is now the owner login/setup UI. Start with the
+[consumer guide](../../docs/consumer-quickstart.md); `/health` and command APIs
+remain engineering endpoints. Public HTTP is the owner's explicit choice.
+Installed phone/Agent clients pin the server RSA fingerprint and sign REST and
+WebSocket messages; HTTP website code, login/session traffic and business
+contents remain plaintext. RSA is not transport encryption.
+
+Product deployment sets `product_mode=true` and disables legacy bearer pairing
+and token endpoints. Durable server signing and enrollment-decryption keys live
+in `/opt/monica-relay/data/product-private`, UID 10001, outside the image. Do not
+delete or replace this directory during an update: existing clients pin its
+identity. PostgreSQL continues to hold device/account/grant/command state.
+
+The first product deployment calls `product-init` for the existing `owner`
+account and returns a one-use owner setup link only inside `setup.enc`, CMS
+encrypted to `MONICA_BOOTSTRAP_RECIPIENT`. No default password is installed.
+Initialization does not remove earlier devices or logs. An administrator can
+dispatch the same workflow with operation **`console-setup`** to reissue setup
+for account recovery. Reissuing invalidates web sessions; the owner sets their
+new username/password through the link. Existing RSA identities and execution
+history remain. The setup fragment is removed by the browser and expires in
+24 hours; it must be delivered privately.
+
+The signed consumer APK is staged in an unpublished GitHub draft release.
+Repository variables `MONICA_APK_ASSET_ID` and `MONICA_APK_SHA256` pin its exact
+bytes. The runner downloads using its read-only Actions token, does not forward
+that token to the release asset host, verifies SHA256, and transfers the APK
+over SSH alongside the curated payload. The APK contains neither signing
+private keys nor invitations. ECS serves it from its dedicated read-only
+download mount. Phone updates retain the installed signing certificate and
+local data. Signing keystores and passwords are never committed.
+
+The Skill is included in the image using only `SKILL.md`, `requirements.lock`,
+`scripts/` and `references/`; `/api/console/skill.zip` additionally requires an
+owner session and excludes caches, tests, private files and state. One-use Agent
+invitations are issued separately by the workbench.
+
 This reviewed installation targets the inspected ECS, not a generic server:
 Alibaba Cloud Linux 3, Docker 26, existing `badminton-web` Nginx 1.28 container,
 and its existing directory mounts. Host Python 3.6 only generates configuration;
@@ -14,7 +53,7 @@ Actions runner. A compressed `docker save` archive streams over native SSH to
 portable image config digests against runner evidence and never pulls/builds from a registry; every
 server-side `docker run` uses `--pull=never`. The temporary image bundle/context
 are removed by the runners EXIT trap and are not uploaded as artifacts.
-`bootstrap` operations skip pull/build/save/load and reuse deployed images.
+`console-setup` operations skip pull/build/save/load and reuse deployed images.
 
 For later deploys the runner still creates the original full three-image archive
 and derives all portable config/architecture/rootfs evidence from it. A bounded
@@ -34,9 +73,9 @@ included in delivery image-version metadata for measuring actual savings.
 `.github/workflows/monica-ecs-deploy.yml` runs on the listed branch/path pushes,
 or `workflow_dispatch` when GitHub permits dispatch for the published workflow.
 Review before pushing: this workflow performs a deployment. `deploy-request.json`
-selects `deploy` or `bootstrap` for a push; changing its public `request_id` creates
+selects `deploy` for a push; changing its public `request_id` creates
 a new request without changing service code. For ordinary source deployment the
-operation should remain `deploy`; `bootstrap` only refreshes five-minute pairing.
+operation should remain `deploy`; `console-setup` is explicit owner recovery.
 
 Required repository secrets are `SERVER_HOST` and `SERVER_SSH_KEY`. Optional
 variables are `SERVER_USER` (root), `SERVER_PORT` (22), `MONICA_PUBLIC_HOST` (host
