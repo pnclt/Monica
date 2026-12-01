@@ -229,11 +229,11 @@ class ProductStore:
 
     def devices(self,user):
         with self.db.connect() as c:
-            values=many(c,"SELECT * FROM devices WHERE account_id=%s ORDER BY name,device_id",(user["account_id"],))
+            values=many(c,"SELECT d.*,EXISTS(SELECT 1 FROM product_identities i WHERE i.device_id=d.device_id AND i.role='device') AS has_rsa_identity FROM devices d WHERE d.account_id=%s ORDER BY d.name,d.device_id",(user["account_id"],))
             result=[]
             for d in values:
                 lease=one(c,"SELECT * FROM leases WHERE device_id=%s AND closed=false AND expires_at_ms>%s",(d["device_id"],now_ms()))
-                result.append({"device_id":d["device_id"],"name":d["name"],"online":d["online"] and d["last_seen_ms"]>now_ms()-75000,
+                result.append({"device_id":d["device_id"],"name":d["name"],"connection_type":"rsa" if d["has_rsa_identity"] else "legacy","online":d["online"] and d["last_seen_ms"]>now_ms()-75000,
                     "last_seen_ms":d["last_seen_ms"],"permissions":d["permissions"],"commands":d["commands"],"allowed_packages":d["allowed_packages"],
                     "control_paused":d["control_paused"] or d["permissions"].get("control_paused") is True,"active_lease":lease_json(lease) if lease else None})
             return {"devices":result}
@@ -300,10 +300,10 @@ class ProductStore:
             except Exception:fail(422,"invalid_request","Invalid log cursor")
         device=params.get("device_id","");status=params.get("status","")
         with self.db.connect() as c:
-            rows=many(c,"SELECT m.*,d.name AS device_name,i.name AS agent_name,l.target_package FROM commands m JOIN devices d USING(device_id) JOIN leases l USING(lease_id) LEFT JOIN product_identities i ON i.principal_id=m.principal_id WHERE d.account_id=%s AND (%s='' OR m.device_id=%s) AND (%s='' OR m.execution_status=%s) AND (m.created_at_ms,m.command_id)<(%s,%s) ORDER BY m.created_at_ms DESC,m.command_id DESC LIMIT %s",(user["account_id"],device,device,status,status,before_time,before_id,limit+1))
+            rows=many(c,"SELECT m.*,d.name AS device_name,CASE WHEN u.principal_id IS NOT NULL THEN '工作台' WHEN i.identity_id IS NOT NULL THEN i.name ELSE '历史 Agent' END AS agent_name,l.target_package FROM commands m JOIN devices d USING(device_id) JOIN leases l USING(lease_id) LEFT JOIN product_identities i ON i.principal_id=m.principal_id LEFT JOIN console_users u ON u.principal_id=m.principal_id WHERE d.account_id=%s AND (%s='' OR m.device_id=%s) AND (%s='' OR m.execution_status=%s) AND (m.created_at_ms,m.command_id)<(%s,%s) ORDER BY m.created_at_ms DESC,m.command_id DESC LIMIT %s",(user["account_id"],device,device,status,status,before_time,before_id,limit+1))
             more=len(rows)>limit;rows=rows[:limit];items=[]
             for row in rows:
-                items.append({"command_id":row["command_id"],"device_id":row["device_id"],"device_name":row["device_name"],"agent_name":row["agent_name"] or "Console/legacy","name":row["payload"]["name"],"target_package":row["target_package"],"issued_at_ms":row["created_at_ms"],"delivery_status":row["delivery_status"],"execution_status":row["execution_status"],"error":row["error"],"artifact_id":row["result"].get("frame",{}).get("artifact_id")})
+                items.append({"command_id":row["command_id"],"device_id":row["device_id"],"device_name":row["device_name"],"agent_name":row["agent_name"],"name":row["payload"]["name"],"target_package":row["target_package"],"issued_at_ms":row["created_at_ms"],"delivery_status":row["delivery_status"],"execution_status":row["execution_status"],"error":row["error"],"artifact_id":row["result"].get("frame",{}).get("artifact_id")})
             return {"items":items,"next_cursor":b64(canonical({"at":rows[-1]["created_at_ms"],"id":rows[-1]["command_id"]}).encode()) if more else None}
 
     def artifact(self,user,identity):

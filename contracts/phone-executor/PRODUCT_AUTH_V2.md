@@ -62,7 +62,7 @@ All paths below are application paths under `/api/console`. Owner accounts use A
 - `POST /api/console/login` `{username,password}` → cookie + `{user:{username},csrf_token}`.
 - `GET /api/console/session` → `{user:{username},csrf_token}` or 401. `POST /api/console/logout` revokes session.
 - `POST /api/console/password` `{current_password,new_password}` revokes other sessions.
-- `GET /api/console/devices` → `{devices:[{device_id,name,online,last_seen_ms,permissions,commands,allowed_packages,control_paused,active_lease}]}` scoped to owner account.
+- `GET /api/console/devices` → `{devices:[{device_id,name,online,last_seen_ms,permissions,commands,allowed_packages,control_paused,active_lease,connection_type:"rsa"|"legacy"}]}` scoped to owner account. Legacy connections remain available as historical records; normal device/Agent onboarding lists RSA phones.
 - `POST /api/console/device-invitations` `{name,allowed_packages}` → `{invitation_id,connection_code,expires_at_ms,qr_svg}`. Initially support friendly WeChat selection plus internal read-only/executor scope; never require typing package names in normal UI. Android may report installed app labels/inventory and foreground package in signed capabilities for owner display; metadata does not grant itself permissions.
 - `POST /api/console/agent-invitations` `{name,device_ids,mode:"read"|"control"}` → same invitation shape. Agent grants are subsets of the chosen devices' policy.
 - `GET /api/console/agents` → `{agents:[{identity_id,name,created_at_ms,last_seen_ms,revoked,grants}]}`. A recent request is not a permanently running Agent.
