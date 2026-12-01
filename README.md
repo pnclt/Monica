@@ -8,6 +8,8 @@ Monica 连接外部 Agent、私有云工作台和 Android 手机执行器。Agen
 
 使用步骤见 **[用户入门](docs/consumer-quickstart.md)**。手机产品界面和签名 APK 说明见[手机端](apps/mobile-agent/README.md)，外部 Agent 的独立初始化见[Skill](integrations/phone-executor/SKILL.md)，维护与账号恢复见[ECS 部署](deploy/phone-relay/deploy.README.md)。
 
+实际交付与边界见[0.7.0 产品验收](docs/consumer-delivery-validation.md)，其中区分公网真机结果、软件回归及尚未验证的项目。
+
 0.7.0 产品接入使用 RSA 初始化：手机私钥在 Android Keystore 中生成，Agent 私钥留在自己的环境；固定服务器指纹后验证请求、响应和 WebSocket 消息。产品部署关闭旧 Bearer 配对入口。协议见[RSA 与产品接口](contracts/phone-executor/PRODUCT_AUTH_V2.md)。
 
 本次 ECS 按所有者要求继续使用 **HTTP/WS**。RSA 验证身份和完整性，**业务内容、网页登录及会话仍以明文传输**；HTTP 网页代码也不受 RSA 保护。服务器内部 TLS 与公网 HTTP 分段独立。默认 HTTPS 接入仍受支持。
