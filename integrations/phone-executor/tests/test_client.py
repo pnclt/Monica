@@ -216,14 +216,18 @@ class HttpContractTests(unittest.TestCase):
         self.assertEqual(error.command_id,command['command_id'])
         self.assertEqual([c[0] for c in self.calls],['GET','POST'])
 
-    def test_http_409_preserves_command_conflict_but_unknown_code_stays_generic(self):
-        for server_code,expected in [('command_conflict','command_conflict'),('unrecognized_private_detail','http_error')]:
+    def test_signed_http_errors_preserve_paused_and_v2_codes_but_unknown_stays_generic(self):
+        cases=[(409,'command_conflict','command_conflict'),(409,'control_paused','control_paused'),
+               (401,'replay','replay'),(401,'signature_expired','signature_expired'),
+               (401,'invalid_signature','invalid_signature'),(403,'legacy_disabled','legacy_disabled'),
+               (409,'unrecognized_private_detail','http_error')]
+        for status,server_code,expected in cases:
             with self.subTest(server_code=server_code):
-                self.calls[:]=[];self.post_error=(409,server_code)
+                self.calls[:]=[];self.post_error=(status,server_code)
                 command=phone.build_command('pixel6',self.grant,'capture')
                 with self.assertRaises(phone.RelayError) as context:self.client.submit(command)
                 error=context.exception;serialized=json.dumps(error.as_dict())
-                self.assertEqual(error.code,expected);self.assertEqual(error.status,409)
+                self.assertEqual(error.code,expected);self.assertEqual(error.status,status)
                 self.assertFalse(error.uncertain);self.assertEqual(error.command_id,command['command_id'])
                 self.assertEqual([c[0] for c in self.calls],['GET','POST'])
                 for private in ('sensitive','fake-test-token','private internal response','unrecognized_private_detail'):
