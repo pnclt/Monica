@@ -24,6 +24,17 @@ BASH=shutil.which('bash') or (str(Path('C:/Program Files/Git/bin/bash.exe')) if 
 
 
 class ConsumerDeliveryTests(unittest.TestCase):
+    def test_scoped_download_needs_no_owner_or_repository_write_token(self):
+        data=b'PK\x03\x04'+b'public-consumer-apk'*(65536)
+        env={'MONICA_APK_ASSET_ID':'123','MONICA_APK_SHA256':hashlib.sha256(data).hexdigest(),
+             'MONICA_APK_DOWNLOAD_URL':'https://release-assets.githubusercontent.com/one-apk?expires=synthetic'}
+        with tempfile.TemporaryDirectory() as folder,mock.patch.dict(os.environ,env,clear=True),mock.patch.object(fetch_apk.urllib.request,'build_opener') as api,mock.patch.object(fetch_apk.urllib.request,'urlopen',return_value=io.BytesIO(data)) as download:
+            target=Path(folder)/'consumer.apk'
+            with contextlib.redirect_stdout(io.StringIO()):fetch_apk.fetch(target)
+            self.assertEqual(target.read_bytes(),data)
+            api.assert_not_called()
+            self.assertIsNone(download.call_args[0][0].get_header('Authorization'))
+
     def test_redirect_drops_api_credential_and_enforces_pinned_bytes(self):
         import urllib.error
         data=b'PK\x03\x04'+b'synthetic-apk-byte'*(65536)

@@ -27,7 +27,11 @@ history remain. The setup fragment is removed by the browser and expires in
 
 The signed consumer APK is staged in an unpublished GitHub draft release.
 Repository variables `MONICA_APK_ASSET_ID` and `MONICA_APK_SHA256` pin its exact
-bytes. The runner downloads using its read-only Actions token, does not forward
+bytes. The release operator provides a short-lived URL for that single asset in
+the encrypted `MONICA_APK_DOWNLOAD_URL` repository secret before deploying. The
+Actions token stays read-only; no owner token or repository write permission is
+given to the deploy job. Expired URLs fail closed and must be refreshed by the
+release operator. The runner does not forward
 that token to the release asset host, verifies SHA256, and transfers the APK
 over SSH alongside the curated payload. The APK contains neither signing
 private keys nor invitations. ECS serves it from its dedicated read-only

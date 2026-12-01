@@ -51,7 +51,7 @@ jobs:
           DEPLOY_OPERATION: ${{ inputs.operation }}
           MONICA_APK_ASSET_ID: ${{ vars.MONICA_APK_ASSET_ID }}
           MONICA_APK_SHA256: ${{ vars.MONICA_APK_SHA256 }}
-          GH_TOKEN: ${{ github.token }}
+          MONICA_APK_DOWNLOAD_URL: ${{ secrets.MONICA_APK_DOWNLOAD_URL }}
         run: bash deploy/phone-relay/deploy.sh
       - name: Return encrypted bootstrap and public development CA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
