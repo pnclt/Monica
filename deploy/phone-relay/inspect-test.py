@@ -22,7 +22,7 @@ class InspectionTests(unittest.TestCase):
     def test_deploy_stage_whitelists_metadata_and_exact_docker_load_only(self):
         import json
         source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
-        probe=source.split("deployment_stage_probe='",1)[1].split("'\nif ! timeout 5s",1)[0]
+        probe=source.split("deployment_stage_probe='",1)[1].split("'\nif ! timeout 12s",1)[0]
         namespace={'__name__':'synthetic_probe'}
         exec(compile(probe,'synthetic-deployment-stage','exec'),namespace)
         identify=namespace['is_docker_load']
@@ -51,6 +51,36 @@ class InspectionTests(unittest.TestCase):
             self.assertNotIn('BAD_PRIVATE_COMMIT',output.getvalue())
             self.assertNotIn('PRIVATE_RUN',output.getvalue())
             self.assertNotIn('PRIVATE_OPERATION',output.getvalue())
+
+    def test_load_progress_uses_same_pid_and_only_numeric_proc_counters(self):
+        from unittest import mock
+        source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
+        probe=source.split("deployment_stage_probe='",1)[1].split("'\nif ! timeout 12s",1)[0]
+        namespace={'__name__':'synthetic_probe'};exec(compile(probe,'synthetic-progress','exec'),namespace)
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);process=root/'123';process.mkdir();(root/'uptime').write_text('30.0 9.0')
+            fields=['S']+['0']*21;fields[11]='20';fields[12]='10';fields[19]='1000'
+            (process/'stat').write_text('123 (PRIVATE_COMMAND_NAME) '+' '.join(fields))
+            (process/'io').write_text('rchar: 100\nwchar: 200\nread_bytes: 999\n')
+            sample=namespace['load_sample'](folder,123,100)
+            self.assertEqual(sample,{'pid':123,'start_ticks':1000,'cpu_ms':300,'elapsed_ms':20000,'rchar':100,'wchar':200})
+        end=dict(sample,rchar=150,wchar=250,cpu_ms=301,elapsed_ms=25000)
+        output=io.StringIO()
+        with mock.patch.dict(namespace,{'load_sample':mock.Mock(side_effect=[sample,end])}),mock.patch.object(namespace['time'],'sleep') as sleep,contextlib.redirect_stdout(output):namespace['load_progress']('/synthetic',123)
+        self.assertIn('"byte_progress_observed": true',output.getvalue());self.assertNotIn('PRIVATE_COMMAND_NAME',output.getvalue());sleep.assert_called_once_with(5)
+        output=io.StringIO()
+        with mock.patch.dict(namespace,{'load_sample':mock.Mock(side_effect=[sample,FileNotFoundError()])}),mock.patch.object(namespace['time'],'sleep'),contextlib.redirect_stdout(output):namespace['load_progress']('/synthetic',123)
+        self.assertIn('same_process_available=False',output.getvalue())
+
+    def test_docker_storage_reports_only_available_total_bytes(self):
+        from unittest import mock
+        from types import SimpleNamespace
+        import sys
+        source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
+        probe=source.split("<<'STORAGE_PROBE'\n",1)[1].split('\nSTORAGE_PROBE',1)[0]
+        output=io.StringIO()
+        with mock.patch.object(os,'statvfs',return_value=SimpleNamespace(f_bavail=10,f_frsize=4096,f_blocks=100),create=True),mock.patch.object(sys,'argv',['probe','PRIVATE_STORAGE_PATH']),contextlib.redirect_stdout(output):exec(compile(probe,'synthetic-storage','exec'),{})
+        self.assertIn('docker_storage_available_bytes=40960 docker_storage_total_bytes=409600',output.getvalue());self.assertNotIn('PRIVATE_STORAGE_PATH',output.getvalue())
 
     def test_firewall_parser_reports_only_target_semantics_without_addresses_or_comments(self):
         source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')

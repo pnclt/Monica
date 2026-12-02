@@ -129,6 +129,18 @@ if command -v docker >/dev/null 2>&1; then
     if ! docker info --format 'Docker server: {{.ServerVersion}}; CPUs: {{.NCPU}}; memory bytes: {{.MemTotal}}' 2>/dev/null; then
         printf '%s\n' 'Docker daemon: unavailable to this SSH user'
     fi
+    docker_storage_root=$(timeout 4s docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+    if [[ -n $docker_storage_root ]]; then
+        timeout 3s python3 - "$docker_storage_root" <<'STORAGE_PROBE'
+import os,sys
+try:
+    value=os.statvfs(sys.argv[1])
+    print("docker_storage_available_bytes="+str(value.f_bavail*value.f_frsize)+" docker_storage_total_bytes="+str(value.f_blocks*value.f_frsize))
+except Exception:print("docker_storage_query_ok=False")
+STORAGE_PROBE
+    else
+        printf '%s\n' 'docker_storage_query_ok=False'
+    fi
     if ! docker compose version --short 2>/dev/null; then
         printf '%s\n' 'Docker Compose plugin: unavailable'
     fi
@@ -136,7 +148,7 @@ fi
 version docker-compose
 
 section 'Bounded Monica deployment-stage evidence'
-deployment_stage_probe='import json,os,re
+deployment_stage_probe='import json,os,re,time
 from pathlib import Path
 def metadata(directory):
     root=Path(directory)
@@ -172,8 +184,8 @@ def is_docker_load(executable,argv):
         elif flag in booleans:arguments=arguments[1:]
         else:return False
     return bool(arguments and (arguments[0]==b"load" or arguments[:2]==[b"image",b"load"]))
-def load_count(directory):
-    count=0
+def load_pids(directory):
+    pids=[]
     for process in Path(directory).iterdir():
         if not process.name.isdigit():continue
         try:
@@ -183,16 +195,49 @@ def load_count(directory):
             if not docker_binary(executable):continue
             with (process/"cmdline").open("rb") as stream:raw=stream.read(8193)
             if len(raw)>8192:continue
-            if is_docker_load(executable,raw.rstrip(b"\0").split(b"\0")):count+=1
+            if is_docker_load(executable,raw.rstrip(b"\0").split(b"\0")):pids.append(int(process.name))
         except (OSError,ValueError):continue
-    return count
+    return sorted(pids)
+def load_count(directory):return len(load_pids(directory))
+def load_sample(directory,pid,ticks=None):
+    root=Path(directory);process=root/str(pid)
+    with (process/"stat").open("r") as stream:raw=stream.read(8193)
+    if len(raw)>8192:raise ValueError()
+    fields=raw[raw.rfind(")")+1:].split()
+    started=int(fields[19]);cpu=int(fields[11])+int(fields[12])
+    clock=ticks or os.sysconf("SC_CLK_TCK")
+    with (root/"uptime").open("r") as stream:uptime=float(stream.read(128).split()[0])
+    with (process/"io").open("r") as stream:raw=stream.read(4097)
+    if len(raw)>4096:raise ValueError()
+    counters={}
+    for line in raw.splitlines():
+        key,_,value=line.partition(":")
+        if key in ("rchar","wchar"):counters[key]=int(value.strip())
+    if set(counters)!={"rchar","wchar"} or min(counters.values())<0:raise ValueError()
+    return dict(counters,pid=pid,start_ticks=started,cpu_ms=cpu*1000//clock,elapsed_ms=max(0,int((uptime-started/clock)*1000)))
+def load_progress(directory,pid):
+    try:first=load_sample(directory,pid)
+    except (OSError,ValueError,IndexError):
+        print("docker_load_progress_pid="+str(pid)+" initial_sample_available=False");return
+    print("docker_load_sample_start="+json.dumps(first,sort_keys=True),flush=True)
+    began=time.monotonic();time.sleep(5)
+    try:last=load_sample(directory,pid)
+    except (OSError,ValueError,IndexError):
+        print("docker_load_progress_pid="+str(pid)+" same_process_available=False");return
+    if first["start_ticks"]!=last["start_ticks"]:
+        print("docker_load_progress_pid="+str(pid)+" pid_reused=True");return
+    print("docker_load_sample_end="+json.dumps(last,sort_keys=True))
+    delta={key:last[key]-first[key] for key in ("rchar","wchar","cpu_ms")}
+    delta.update(pid=pid,sample_interval_ms=round((time.monotonic()-began)*1000),byte_progress_observed=delta["rchar"]>0 or delta["wchar"]>0)
+    print("docker_load_progress="+json.dumps(delta,sort_keys=True))
 if __name__=="__main__":
     metadata("/opt/monica-relay/private")
     try:
-        count=load_count("/proc")
+        pids=load_pids("/proc");count=len(pids)
         print("exact_docker_load_process_present="+str(count>0)+" exact_docker_load_process_count="+str(count))
+        if pids:load_progress("/proc",pids[0])
     except Exception:print("exact_docker_load_process_query_ok=False")'
-if ! timeout 5s python3 -c "$deployment_stage_probe" 2>/dev/null; then
+if ! timeout 12s python3 -c "$deployment_stage_probe" 2>/dev/null; then
     printf '%s\n' 'deployment_stage_probe_ok=False error_class=ProbeProcessUnavailableOrTimedOut'
 fi
 if command -v docker >/dev/null 2>&1; then
