@@ -12,7 +12,7 @@ import zipfile
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from .core import RelayError, exact, fail, sha, strict_json
+from .core import RelayError, exact, fail, now_ms, sha, strict_json
 
 
 class Console:
@@ -77,6 +77,8 @@ class Console:
             if action=="session":return JSONResponse({"user":{"username":user["display_username"]},"csrf_token":user["csrf_token"]})
             if action=="logout":
                 exact(await self.read_body(request),{})
+                for screen in list(self.relay.remote.sessions.values()):
+                    if screen.user_id==user['user_id']:await self.relay.remote.close(screen,'Owner logged out')
                 with self.store.db.connect() as c:c.execute("UPDATE console_sessions SET revoked=true WHERE session_hash=%s",(user["session_hash"],))
                 return self.cookie(JSONResponse({"logged_out":True}))
             if action=="password":
@@ -84,7 +86,31 @@ class Console:
                 async with self.password_slots:result=await self.call(self.store.password,user,data)
                 return JSONResponse(result)
             if action=="devices":return JSONResponse(await self.call(self.store.devices,user))
+            if action=='managed_agents':return JSONResponse(await self.call(self.relay.managed.list,user))
+            if action in {'managed_create','managed_update'}:return JSONResponse(await self.call(self.relay.managed.save,user,await self.read_body(request),request.path_params.get('agent')),status_code=201 if action=='managed_create' else 200)
+            if action=='managed_enabled':
+                value=await self.read_body(request);exact(value,{'enabled'})
+                return JSONResponse(await self.call(self.relay.managed.set_enabled,user,request.path_params['agent'],value['enabled']))
+            if action=='agent_runs':return JSONResponse(await self.call(self.relay.managed.runs,user,request.query_params))
+            if action=="remote_start":return JSONResponse(await self.relay.remote.start(user,request.path_params['device'],await self.read_body(request)),status_code=201)
+            if action.startswith("remote_"):
+                screen=await self.relay.remote.get(user,request.path_params['remote'])
+                if action=="remote_status":return JSONResponse(self.relay.remote.shape(screen))
+                if action=="remote_frame":
+                    if not screen.jpeg or now_ms()-screen.frame_received_ms>2000:return Response(status_code=204,headers={'X-Monica-Stream-Status':screen.status})
+                    headers={'X-Monica-'+key.replace('_','-').title():str(value) for key,value in screen.frame.items()}
+                    headers['X-Monica-Frame-Seq']=str(screen.frame['seq'])
+                    headers['X-Monica-Captured-At']=str(screen.frame['captured_at_ms'])
+                    return Response(screen.jpeg,media_type='image/jpeg',headers=headers)
+                if action=="remote_renew":
+                    exact(await self.read_body(request),{})
+                    return JSONResponse(await self.relay.remote.renew(screen))
+                if action=="remote_close":
+                    await self.relay.remote.close(screen)
+                    return JSONResponse({'closed':True})
+                if action=="remote_input":return JSONResponse(await self.relay.remote.input(screen,await self.read_body(request)),status_code=202)
             if action=="agents":return JSONResponse(await self.call(self.store.agents,user))
+            if action=="agent_policy":return JSONResponse(await self.call(self.store.agent_policy,user,request.path_params['identity'],await self.read_body(request)))
             if action in {"device_invite","agent_invite"}:return JSONResponse(await self.call(self.store.invite,user,"device" if action=="device_invite" else "agent",await self.read_body(request)))
             if action=="revoke":
                 exact(await self.read_body(request),{})
@@ -128,6 +154,9 @@ class Console:
 
     def routes(self):
         specs=[("/","index",["GET"]),("/static/{asset}","static",["GET"]),("/download/android","android",["GET"]),("/download/android/metadata","android_metadata",["GET"])]
+        specs.extend([('/api/console/devices/{device}/remote-sessions','remote_start',['POST']),('/api/console/remote-sessions/{remote}','remote_status',['GET']),('/api/console/remote-sessions/{remote}','remote_close',['DELETE']),('/api/console/remote-sessions/{remote}/frame','remote_frame',['GET']),('/api/console/remote-sessions/{remote}/renew','remote_renew',['POST']),('/api/console/remote-sessions/{remote}/input','remote_input',['POST'])])
+        specs.append(('/api/console/agents/{identity}/policy','agent_policy',['PUT']))
+        specs.extend([('/api/console/managed-agents','managed_agents',['GET']),('/api/console/managed-agents','managed_create',['POST']),('/api/console/managed-agents/{agent}','managed_update',['PUT']),('/api/console/managed-agents/{agent}/enabled','managed_enabled',['POST']),('/api/console/agent-runs','agent_runs',['GET'])])
         for path,name,methods in [("bootstrap","bootstrap",["GET"]),("setup","setup",["POST"]),("login","login",["POST"]),("session","session",["GET"]),("logout","logout",["POST"]),("password","password",["POST"]),("devices","devices",["GET"]),("device-invitations","device_invite",["POST"]),("agent-invitations","agent_invite",["POST"]),("agents","agents",["GET"]),("identities/{identity}/revoke","revoke",["POST"]),("devices/{device}/pause","pause",["POST"]),("devices/{device}/capture","capture",["POST"]),("commands/{command}","command",["GET"]),("logs","logs",["GET"]),("artifacts/{artifact}","artifact",["GET"]),("skill.zip","skill",["GET"])]:
             specs.append(("/api/console/"+path,name,methods))
         routes=[]

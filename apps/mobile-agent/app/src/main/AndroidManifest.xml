@@ -6,6 +6,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries><intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent></queries>
     <!-- HTTP is available only for the owner-enabled test binding; RelayConfig rejects it by default. -->
@@ -21,6 +22,9 @@
         <activity android:name=".RelaySettingsActivity" android:exported="false" />
         <activity android:name=".QrScanActivity" android:exported="false" android:screenOrientation="portrait" />
         <activity android:name=".DeveloperToolsActivity" android:exported="false" />
+        <activity android:name=".ScreenConsentActivity" android:exported="false" />
+        <service android:name=".ScreenStreamService" android:exported="false" android:foregroundServiceType="mediaProjection" />
+        <receiver android:name=".PackageReplacedReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter></receiver>
         <service android:name=".RelayConnectionService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled private relay connection for notification collection and authenticated remote phone commands" />
         </service>

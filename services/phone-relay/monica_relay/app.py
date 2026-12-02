@@ -60,6 +60,8 @@ class Relay:
         self.peers = {}
         self.rate = defaultdict(deque)
         self.product=product
+        self.remote=None
+        self.managed=None
 
     def credential(self,request):
         if self.product:
@@ -131,6 +133,10 @@ class Relay:
 
     async def capabilities(self, request):
         return JSONResponse(await self.call(self.db.capabilities, self.credential(request), request.path_params["device"]))
+
+    async def agent_profile(self,request):
+        if not self.product:fail(404,'not_found','Product profile unavailable')
+        return JSONResponse(await self.call(self.product.profile,self.credential(request)))
 
     async def acquire(self, request):
         return JSONResponse(await self.call(self.db.acquire, self.credential(request), request.path_params["device"], strict_json(await body(request))), status_code=201)
@@ -258,7 +264,7 @@ class Relay:
                 if not isinstance(value, dict):
                     fail(422, "invalid_request", "Expected WebSocket object")
                 kind = value.get("type")
-                if kind != "events" and len(canonical(value).encode()) > 262144:
+                if kind not in {"events","screen_frame"} and len(canonical(value).encode()) > 262144:
                     fail(422, "invalid_request", "Control frame exceeds limit")
                 if kind == "capabilities":
                     await self.call(self.db.set_capabilities, token, peer.generation, value)
@@ -266,6 +272,8 @@ class Relay:
                     await self.call(self.db.put_receipt, token, peer.generation, value)
                 elif kind == "events":
                     await peer.send(await self.call(self.db.put_events, token, peer.generation, value))
+                elif kind in {"screen_frame","screen_status"} and self.product and self.remote:
+                    await self.remote.receive(peer,value)
                 elif kind == "ping":
                     if not isinstance(value.get("nonce"), (str, int)):
                         fail(422, "invalid_request", "Invalid heartbeat")
@@ -300,6 +308,10 @@ class Relay:
                     self.peers.pop(peer.device, None)
                 with contextlib.suppress(Exception):
                     await self.call(self.db.disconnect, peer.device, peer.generation)
+                if self.remote:
+                    for screen in list(self.remote.sessions.values()):
+                        if screen.device==peer.device and screen.generation==peer.generation:
+                            with contextlib.suppress(Exception):await self.remote.close(screen,"Phone disconnected")
 
 
 def create_app(database_url, artifacts_dir, *, enforce_tls=True, product_config=None):
@@ -311,12 +323,18 @@ def create_app(database_url, artifacts_dir, *, enforce_tls=True, product_config=
         from .product_db import ProductStore
         product=ProductStore(db,ProductKeys(product_config["product_private_dir"]),product_config["public_base_url"].rstrip("/"))
     relay = Relay(db, enforce_tls=enforce_tls,product=product)
+    if product:
+        from .remote import RemoteScreens
+        relay.remote=RemoteScreens(relay)
+        from .managed_agents import ManagedAgents
+        relay.managed=ManagedAgents(relay,product_config)
     specs = [
         ("/health", "health", ["GET"]),
         ("/v1/enrollment/claim", "claim", ["POST"]),
         ("/v1/device/token", "token", ["POST"]),
         ("/v1/device/artifacts", "upload", ["POST"]),
         ("/v1/devices", "devices", ["GET"]),
+        ("/v2/agent/profile", "agent_profile", ["GET"]),
         ("/v1/devices/{device}/capabilities", "capabilities", ["GET"]),
         ("/v1/devices/{device}/leases", "acquire", ["POST"]),
         ("/v1/devices/{device}/leases/{lease}/renew", "renew", ["POST"]),
@@ -371,7 +389,12 @@ def create_app(database_url, artifacts_dir, *, enforce_tls=True, product_config=
     @contextlib.asynccontextmanager
     async def lifespan(app):
         await asyncio.to_thread(db.migrate)
+        if relay.managed:relay.managed.start()
         yield
+        if relay.managed:await relay.managed.stop()
+        if relay.remote:
+            for screen in list(relay.remote.sessions.values()):
+                with contextlib.suppress(Exception):await relay.remote.close(screen,'Relay shutting down')
         for peer in list(relay.peers.values()):
             with contextlib.suppress(Exception):
                 await peer.socket.close(code=1001, reason="Relay stopping")

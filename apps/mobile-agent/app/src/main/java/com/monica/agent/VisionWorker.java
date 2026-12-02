@@ -112,6 +112,10 @@ final class VisionWorker {
     private Rect learnedRegion(JSONObject match,String purpose,Rect fallback) throws Exception {
         JSONObject regions=match.optJSONObject("regions");if(regions==null||!regions.has(purpose))return fallback;JSONArray b=regions.getJSONArray(purpose);return new Rect(b.getInt(0),b.getInt(1),b.getInt(2)-b.getInt(0),b.getInt(3)-b.getInt(1));
     }
+    private JSONObject composerAnchors(JSONObject match) throws Exception {
+        JSONObject anchors=match.optJSONObject("anchors");if(anchors==null)return null;if(anchors.has("voice")&&anchors.has("emoji"))return anchors;
+        Iterator<String> keys=anchors.keys();while(keys.hasNext()) { JSONObject value=anchors.optJSONObject(keys.next());if(value!=null&&value.has("voice")&&value.has("emoji")&&value.getJSONObject("voice").optDouble("score",1)>=.85&&value.getJSONObject("emoji").optDouble("score",1)>=.85)return value; }return null;
+    }
     private JSONObject classify(Mat bgr) throws Exception {
         PageRules store=new PageRules(service);JSONObject active=store.manifest().getJSONObject("active"),selected=null;int matches=0;JSONArray evaluated=new JSONArray();
         Iterator<String> keys=active.keys();String version=service.getPackageManager().getPackageInfo("com.tencent.mm",0).versionName;
@@ -126,7 +130,7 @@ final class VisionWorker {
         JSONObject frozen=matcher.classify(bgr);frozen.put("source","frozen_rules");return frozen;
     }
     private JSONObject analyzeFile(File file,String pkg,boolean content,String expectedChat) throws Exception {
-        long start=SystemClock.elapsedRealtimeNanos();JSONObject result=Json.obj("schema_version",1,"profile_version",2,"source","opencv_ppocrv4_cpu","page","unknown","trustworthy",false);
+        long start=SystemClock.elapsedRealtimeNanos();JSONObject result=Json.obj("schema_version",1,"profile_version",3,"source","opencv_ppocrv4_cpu","page","unknown","trustworthy",false);
         if(!"com.tencent.mm".equals(pkg))return result.put("reason","package_not_supported");
         long before=SystemClock.elapsedRealtimeNanos();initialize();result.put("cv_init_ms",(SystemClock.elapsedRealtimeNanos()-before)/1e6);
         before=SystemClock.elapsedRealtimeNanos();Bitmap bitmap=BitmapFactory.decodeFile(file.getAbsolutePath());if(bitmap==null)throw new IOException("Cannot decode native frame");
@@ -135,14 +139,23 @@ final class VisionWorker {
             Utils.bitmapToMat(bitmap,rgba);Imgproc.cvtColor(rgba,bgr,Imgproc.COLOR_RGBA2BGR);rgba.release();bitmap.recycle();
             result.put("decode_convert_ms",(SystemClock.elapsedRealtimeNanos()-before)/1e6);int w=bgr.cols(),h=bgr.rows();
             before=SystemClock.elapsedRealtimeNanos();JSONObject match=classify(bgr);result.put("cv_ms",(SystemClock.elapsedRealtimeNanos()-before)/1e6);
-            String page=match.getString("page");result.put("page",page);result.put("match",match);result.put("ocr_regions",new JSONArray());
+            String page=match.getString("page");result.put("ocr_regions",new JSONArray());JSONObject composer=null,composerRead=null;JSONObject composerIcons=composerAnchors(match);
+            if(composerIcons!=null&&("wechat.chat".equals(page)||match.optBoolean("chat_composer_candidate"))&&(content||match.optBoolean("chat_composer_candidate"))) {
+                JSONArray voice=composerIcons.getJSONObject("voice").getJSONArray("bounds"),emoji=composerIcons.getJSONObject("emoji").getJSONArray("bounds");
+                double top=Math.min(voice.getDouble(1),emoji.getDouble(1))-h*.012,bottom=Math.max(voice.getDouble(3),emoji.getDouble(3))+h*.012;
+                composerRead=read(bgr,region(w,h,voice.getDouble(2),top,w,bottom),"chat_composer");composer=WechatComposer.extract(composerRead.getJSONArray("lines"),voice,emoji,content);
+                if(match.optBoolean("chat_composer_candidate")&&!composer.isNull("send_button")) { page="wechat.chat";match.put("page",page);match.put("composer_action_source","ocr_send_button"); }
+            }
+            result.put("page",page);result.put("match",match);
             JSONArray regions=result.getJSONArray("ocr_regions");
+            if(composerRead!=null) { if(content)regions.put(composerRead);else { JSONObject redacted=new JSONObject(composerRead.toString());JSONArray labels=new JSONArray();if(composer!=null&&!composer.isNull("send_button"))labels.put(composer.getJSONObject("send_button"));redacted.put("lines",labels);redacted.put("line_count",labels.length());redacted.put("content_redacted",true);regions.put(redacted); } }
             if("wechat.home".equals(page)) {
                 if(content) {
                     JSONObject names=read(bgr,learnedRegion(match,"conversation_list",region(w,h,w*.16,h*.108,w*.78,h*.907)),"home_list");regions.put(names);result.put("visible_text_lines",names.getJSONArray("lines"));
                 }
                 result.put("trustworthy",!content||result.optJSONArray("visible_text_lines").length()>0);
             } else if("wechat.chat".equals(page)) {
+                if(composer!=null)result.put("composer",composer);
                 JSONObject header=read(bgr,learnedRegion(match,"conversation_title",region(w,h,w*.09,h*.0533,w*.88,h*.1075)),"chat_title");regions.put(header);
                 String title="";double confidence=0;JSONArray lines=header.getJSONArray("lines");
                 int candidates=0;
@@ -159,6 +172,7 @@ final class VisionWorker {
                         JSONObject anchors=all.getJSONObject(p.next());if(anchors.has("voice")&&anchors.getJSONObject("voice").has("bounds"))inputY=anchors.getJSONObject("voice").getJSONArray("bounds").getDouble(1);
                     }
                     JSONObject messages=read(bgr,learnedRegion(match,"visible_messages",region(w,h,w*.02,h*.108,w*.98,inputY-h*.008)),"chat_visible");regions.put(messages);result.put("visible_text_lines",messages.getJSONArray("lines"));
+                    JSONArray roi=messages.getJSONArray("roi");int[] contentBox={roi.getInt(0),roi.getInt(1),roi.getInt(2),Math.min(roi.getInt(3),(int)Math.floor(inputY-h*.008))};byte[] pixels=new byte[(int)(bgr.total()*bgr.channels())];bgr.get(0,0,pixels);result.put("outgoing_messages",WechatBubbleEvidence.outgoing(pixels,w,h,messages.getJSONArray("lines"),contentBox));
                     result.put("reading_scope","visible_horizontal_text_only_not_full_history");
                 }
             }

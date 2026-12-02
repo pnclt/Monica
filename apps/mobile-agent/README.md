@@ -1,4 +1,4 @@
-# Monica 手机连接 App · 0.7.0
+# Monica 手机连接 App · 0.8.0
 
 手机端只负责通知采集、本地视觉与执行授权操作；任务规划、模型和调度由外部 Agent 负责。
 
@@ -20,7 +20,7 @@ python apps\mobile-agent\prepare_relay.py
 & apps\mobile-agent\build.ps1
 ```
 
-默认输出 `build/outputs/monica-mobile-agent-release.apk`，包名 `com.monica.agent`，versionCode 8 / versionName 0.7.0，不可调试。构建不安装、不卸载或清除手机数据。`-Debug`仅供开发，不用于消费者下载。
+默认输出 `build/outputs/monica-mobile-agent-release.apk`，包名 `com.monica.agent`，versionCode 9 / versionName 0.8.0，不可调试。构建不安装、不卸载或清除手机数据。`-Debug`仅供开发，不用于消费者下载。
 
 签名复用现已安装App的证书与私钥，`prepare_signing.ps1`将原签名身份导入私密 `build/private/product-signing.p12`，使用随机强密码和私密密码文件；证书DER指纹必须与原证书一致才继续。该目录被Git忽略；Windows设置仅当前用户访问。全新环境必须由所有者安全提供既有签名身份，不能通过生成新证书替代。产品消息签名密钥与APK签名完全独立。
 
@@ -157,3 +157,24 @@ Pixel 6 经 Wi-Fi 配对 ECS 后在线声明8项能力。独立原生记录 `83b
 同一绑定停止云连接后API确认为offline，重新启动后online，连接代次3→4；原微信通知在full events中仍仅1次，`gap=false`，重启前cursor和后续next cursor查询tail均0条，新租约capture成功。这是正常断开/重启的正向检查，未模拟丢ACK或公网离线期间新的真实微信消息。
 
 最后由ECS打开执行器首页并capture成功，手机保持在线；验收租约已释放。8种声明命令均已走公网执行。本机开发Relay已停，ADB仅用于UI配置、准备测试页、读取私密证据及自有fixture停止刺激，不执行被测网络操作；USB仍连接，没有通过执行器发送微信消息。长时运行、物理拔线公网、第二台真机、云端worker/调度与页面规则远程导入仍需后续验证或实现。
+
+## 0.8 实时投屏与聊天输入行
+
+手机首页新增“开启实时投屏”，通过Android系统MediaProjection整屏授权和独立mediaProjection前台服务持续接收ImageReader画面，JPEG目标上限8fps、宽度720px、quality65。它不是定时调用截图API。画面仅在内存编码，不保存为本机截图文件；最新帧替换待发旧帧，控制回执优先，网络拥塞时主动丢帧，实际帧率取决于画面更新、编码/签名和网络。
+
+网页先按普通命令建立租约和capture，再通过已签名WS申请screen_start；手机未授权时报告permission_required。授权后可在原会话重试，不复用系统授权token。same-stream续期只延长未过期expiry，不新建Projection。每次终止/失联、锁屏、暂停、撤销或结束会销毁Projection，需要用户再次系统授权。前台通知和手机均可停止。只支持整屏投屏；捕获区域与native整屏尺寸不一致则拒绝，旋转使用同VirtualDisplay.resize/setSurface，JPEG已是当前方向，不需浏览器二次旋转。
+
+每帧仍通过RS256/current channel验签，JSON至多900KiB。发送前检查已见过的当前租约、fence/expiry、screen.read、App范围、实际前台窗口及系统弹窗/通知栏遮挡；主界面待机授权不发送画面。控制仍走普通capture/tap/swipe/input/back的原有帧、焦点和草稿校验，没有raw输入旁路。
+
+聊天observe新增composer，输入文本与发送按钮均从语音/表情锚点定位的实际输入行OCR提取；发送bounds是原图像素OCR框。add图标被发送按钮替换时，仍需返回/更多/语音/表情四个高置信锚点与几何，再由唯一高置信“发送/Send”OCR框确认；标题继续真实OCR。无内容授权时输入文本redacted，多行草稿仅报告可见输入行，不宣称读到完整草稿。自动回复仍须结合原生input_verified读回、最新frame和标题/会话核验。
+
+新增ScreenStreamCheck覆盖流参数/过期和续期、旋转几何、带padding RGBA与composer真实OCR框、歧义/低置信和隐私处理；实际MediaProjection系统授权、窗口守卫和端到端连续帧需在Pixel实机联调。
+### 保守的己方绿色气泡证据
+
+`outgoing_messages`只在真实消息ROI中，按连通绿色背景分组，并同时满足右侧气泡几何、平坦背景、每条OCR至少7/8邻近背景patch一致时返回。输出text来自实际OCR行，bounds为OCR union，附bubble_bounds和采样指标；不按文字内容或单纯x坐标推断方向。当前只对已验证的暗中性聊天背景返回阳性，浅色/壁纸等未验证主题返回未知（空数组）。这只能证明当前画面存在己方绿色气泡，不证明送达或刚刚发送；调用方应比较发送前后的新气泡证据，防止重复旧己发消息。
+
+`test_bubble.ps1 -FixtureRoot <private fixture directory>`使用忽略目录中的真实PNG与SHA匹配的真实OCR，输出仅数量：人工审查的4个绿色气泡、真实灰色入站/姓名/链接与非聊天主页阴性；另有同文灰框和未知主题的对抗检查。私密原图/正文不放入源码或APK，Host检查不能替代新主题/新布局实机认证。
+
+### 显式连接意图与升级恢复
+
+“连接服务”或初始化后明确启动会保存当前绑定的connection_enabled意图；“断开连接”、前台停止和解除绑定清除此意图。MY_PACKAGE_REPLACED与返回主界面只恢复意图为true且仍为同一有效V2绑定的Relay网络连接，不恢复Projection、不生成任务，也不启动模型。旧版没有记录此字段时默认false，第一次升级后需手动连接一次；随后更新可恢复原意图。设备主动停止连接后，不会因为回到首页再次连接。普通服务销毁不会改写用户意图，Android后台启动限制导致恢复延迟时可回首页继续。

@@ -261,6 +261,8 @@ class Client:
 
     def devices(self): return self.request('GET','/v1/devices')
 
+    def profile(self): return self.request('GET','/v2/agent/profile')
+
     def capabilities(self):
         value=self.request('GET',self.path('/capabilities'))
         if not isinstance(value,dict) or value.get('protocol')!=PROTOCOL or not isinstance(value.get('commands'),list): raise RelayError('Relay capabilities protocol mismatch','protocol_mismatch')
@@ -345,7 +347,7 @@ def main():
     init=sub.add_parser('init',help='Connect once with a console Agent invitation')
     init.add_argument('--invitation-file',type=Path);init.add_argument('--name',default='Codex')
     init.add_argument('--allow-insecure-http',action='store_true',default=argparse.SUPPRESS)
-    sub.add_parser('status');sub.add_parser('devices');sub.add_parser('capabilities')
+    sub.add_parser('status');sub.add_parser('devices');sub.add_parser('capabilities');sub.add_parser('profile')
     capture=sub.add_parser('capture',help='Acquire a short read lease, capture, verify and save PNG, then release')
     capture.add_argument('--device',default=argparse.SUPPRESS);capture.add_argument('--package');capture.add_argument('--out',type=Path,required=True)
     events=sub.add_parser('events');events.add_argument('--after',default='');events.add_argument('--out',type=Path)
@@ -373,7 +375,8 @@ def main():
         result={'initialized':False,'next_step':'Download an Agent invitation from the console and run init --invitation-file PATH'}
     else:
         client=Client.from_state(state,device,ca,direct)
-        if args.operation in ('devices','status'):
+        if args.operation=='profile':result=client.profile()
+        elif args.operation in ('devices','status'):
             devices=client.devices()
             result=devices if args.operation=='devices' else {'initialized':True,'server_url':client.base,'identity_id':client.identity.identity_id,'authentication':'monica.auth.v2','transport':'http-plaintext' if client.base.startswith('http:') else 'https','devices':devices.get('devices',[])}
         else:

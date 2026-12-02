@@ -125,6 +125,7 @@ class ProductStore:
                     c.execute("INSERT INTO grants(principal_id,device_id,packages,capabilities,expires_at_ms) VALUES(%s,%s,%s,%s,%s)",(principal,d["device_id"],allowed,allowed_caps,FOREVER))
                     packages.update(allowed);caps.update(allowed_caps)
             c.execute("INSERT INTO product_identities(identity_id,account_id,role,name,public_key,key_fingerprint,install_id,device_id,principal_id,credential_version,created_at_ms) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",(identity,inv["account_id"],inv["role"],inv["name"],registration["public_key"],fp,registration["install_id"],device,principal,version,now_ms()))
+            if inv['role']=='agent':c.execute('UPDATE product_identities SET role_prompt=%s WHERE identity_id=%s',(inv['scope'].get('role_prompt',''),identity))
             result={"protocol":PROTOCOL,"identity_id":identity,"role":inv["role"],"account_id":inv["account_id"],"device_id":device,
                     "allowed_packages":sorted(packages),"capabilities":sorted(caps),"server_key_id":self.keys.key_id,"server_time_ms":now_ms()}
             c.execute("UPDATE product_invitations SET consumed_identity=%s,registration_sha256=%s,registration_result=%s WHERE invitation_id=%s",(identity,digest(raw),Jsonb(result),inv["invitation_id"]))
@@ -199,13 +200,19 @@ class ProductStore:
         return {"changed":True}
 
     def invite(self,user,role,body):
-        exact(body,{"name","allowed_packages"} if role=="device" else {"name","device_ids","mode"})
+        if role=='device':exact(body,{'name','allowed_packages'})
+        elif isinstance(body,dict) and 'grants' in body:exact(body,{'name','role_prompt','grants'})
+        elif isinstance(body,dict):
+            exact(body,{'name','device_ids','mode'}|({'role_prompt'} if 'role_prompt' in body else set()))
+        else:fail(422,'invalid_request','Invalid invitation')
         if not isinstance(body["name"],str) or not 1<=len(body["name"])<=100:fail(422,"invalid_request","Name required")
         with self.db.connect() as c:
             if role=="device":
                 packages=body["allowed_packages"]
-                if not isinstance(packages,list) or not set(packages)<={"com.tencent.mm","com.monica.agent"}:fail(422,"invalid_request","Select supported applications")
+                if not isinstance(packages,list) or not 1<=len(packages)<=100 or any(not isinstance(p,str) or not PACKAGE.fullmatch(p) for p in packages):fail(422,"invalid_request","Select valid applications")
                 scope={"allowed_packages":sorted(set(packages)|{"com.monica.agent"})}
+            elif 'grants' in body:
+                scope={'grants':self.validate_grants(c,user,body['grants']),'role_prompt':self.role_prompt(body['role_prompt'])}
             else:
                 ids=body["device_ids"]
                 if not isinstance(ids,list) or not 1<=len(ids)<=20 or any(not isinstance(x,str) for x in ids) or body["mode"] not in {"read","control"}:fail(422,"invalid_request","Select devices and access mode")
@@ -218,7 +225,7 @@ class ProductStore:
                     packages=[package for package in d["allowed_packages"] if package!="com.monica.agent"]
                     if not packages:fail(422,"invalid_grant","This phone has no Agent-accessible application")
                     grants.append({"device_id":identity,"packages":packages,"capabilities":sorted(caps)})
-                scope={"grants":grants}
+                scope={"grants":grants,'role_prompt':self.role_prompt(body.get('role_prompt',''))}
             identity=str(uuid.uuid4());token="invite_"+secrets.token_urlsafe(32);expiry=now_ms()+300000
             c.execute("INSERT INTO product_invitations(invitation_id,token_hash,account_id,role,name,scope,expires_at_ms) VALUES(%s,%s,%s,%s,%s,%s,%s)",(identity,sha(token),user["account_id"],role,body["name"],Jsonb(scope),expiry))
         value={"version":2,"server_url":self.base_url,"server_key_id":self.keys.key_id,"invitation_token":token,"role":role,"allow_insecure_http":self.base_url.startswith("http://")}
@@ -226,6 +233,55 @@ class ProductStore:
         import segno,io
         out=io.BytesIO();segno.make(code,error="m").save(out,kind="svg",scale=3)
         return {"invitation_id":identity,"connection_code":code,"expires_at_ms":expiry,"qr_svg":out.getvalue().decode()}
+
+    @staticmethod
+    def role_prompt(value):
+        if not isinstance(value,str) or len(value)>12000:fail(422,'invalid_request','Role must contain at most 12000 characters')
+        return value
+
+    def validate_grants(self,c,user,values):
+        if not isinstance(values,list) or not 1<=len(values)<=20:fail(422,'invalid_grant','Choose 1 to 20 phones')
+        result=[];seen=set()
+        for value in values:
+            exact(value,{'device_id','packages','capabilities'})
+            if not isinstance(value['device_id'],str) or value['device_id'] in seen:fail(422,'invalid_grant','Choose distinct phones')
+            seen.add(value['device_id'])
+            d=one(c,'SELECT * FROM devices WHERE device_id=%s AND account_id=%s',(value['device_id'],user['account_id']))
+            if not d:fail(404,'not_found','Phone not found')
+            packages=value['packages'];caps=value['capabilities']
+            if not isinstance(packages,list) or not packages or any(not isinstance(p,str) for p in packages) or not set(packages)<=set(d['allowed_packages'])-{'com.monica.agent'}:fail(422,'invalid_grant','Select applications from phone policy')
+            if not isinstance(caps,list) or any(not isinstance(x,str) for x in caps) or not set(caps)<=CAPABILITIES & set(d['capabilities']) or 'device.read' not in caps:fail(422,'invalid_grant','Select permitted phone capabilities')
+            result.append({'device_id':d['device_id'],'packages':sorted(set(packages)),'capabilities':sorted(set(caps))})
+        return result
+
+    def agent_policy(self,user,identity,body):
+        exact(body,{'name','role_prompt','grants'})
+        if not isinstance(body['name'],str) or not 1<=len(body['name'].strip())<=100:fail(422,'invalid_request','Agent name required')
+        prompt=self.role_prompt(body['role_prompt'])
+        with self.db.connect() as c:
+            agent=one(c,"SELECT * FROM product_identities WHERE identity_id=%s AND account_id=%s AND role='agent' AND revoked=false FOR UPDATE",(identity,user['account_id']))
+            if not agent:fail(404,'not_found','Agent not found')
+            if one(c,'SELECT 1 FROM managed_agents WHERE identity_id=%s',(identity,)):fail(409,'managed_policy_required','Edit this Agent in managed Agent settings')
+            grants=self.validate_grants(c,user,body['grants'])
+            device_ids=sorted(set(g['device_id'] for g in grants)|{r['device_id'] for r in many(c,'SELECT device_id FROM grants WHERE principal_id=%s',(agent['principal_id'],))})
+            for device in device_ids:
+                one(c,'SELECT device_id FROM devices WHERE device_id=%s FOR UPDATE',(device,))
+                for lease in many(c,'SELECT * FROM leases WHERE principal_id=%s AND device_id=%s AND closed=false FOR UPDATE',(agent['principal_id'],device)):
+                    self.db._close_lease(c,lease,'Owner changed Agent role or permission')
+            c.execute('UPDATE grants SET revoked=true WHERE principal_id=%s',(agent['principal_id'],))
+            for grant in grants:
+                c.execute('INSERT INTO grants(principal_id,device_id,packages,capabilities,expires_at_ms) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(principal_id,device_id) DO UPDATE SET packages=excluded.packages,capabilities=excluded.capabilities,expires_at_ms=excluded.expires_at_ms,revoked=false',(agent['principal_id'],grant['device_id'],grant['packages'],grant['capabilities'],FOREVER))
+            c.execute('UPDATE product_identities SET name=%s,role_prompt=%s WHERE identity_id=%s',(body['name'].strip(),prompt,identity))
+            audit(c,'agent_policy_updated',account=user['account_id'],principal=agent['principal_id'],detail={'identity_id':identity,'grants':grants,'role_changed':prompt!=agent['role_prompt']})
+        return next(a for a in self.agents(user)['agents'] if a['identity_id']==identity)
+
+    def profile(self,credential):
+        with self.db.connect() as c:
+            actor=self.db._auth(c,credential,'agent')
+            row=one(c,"SELECT identity_id,name,role_prompt FROM product_identities WHERE principal_id=%s AND revoked=false",(actor['principal_id'],))
+            if not row:fail(404,'not_found','Agent profile unavailable')
+            row['grants']=many(c,'SELECT device_id,packages,capabilities FROM grants WHERE principal_id=%s AND revoked=false AND expires_at_ms>%s',(actor['principal_id'],now_ms()))
+            return row
 
     def devices(self,user):
         with self.db.connect() as c:
@@ -240,7 +296,7 @@ class ProductStore:
 
     def agents(self,user):
         with self.db.connect() as c:
-            rows=many(c,"SELECT identity_id,name,created_at_ms,last_seen_ms,revoked,principal_id FROM product_identities WHERE account_id=%s AND role='agent' ORDER BY created_at_ms DESC",(user["account_id"],))
+            rows=many(c,"SELECT i.identity_id,i.name,i.role_prompt,i.created_at_ms,i.last_seen_ms,i.revoked,i.principal_id,(m.agent_id IS NOT NULL) AS managed FROM product_identities i LEFT JOIN managed_agents m USING(identity_id) WHERE i.account_id=%s AND i.role='agent' ORDER BY i.created_at_ms DESC",(user["account_id"],))
             for row in rows:
                 row["grants"]=many(c,"SELECT device_id,packages AS allowed_packages,capabilities,revoked FROM grants WHERE principal_id=%s",(row.pop("principal_id"),))
             return {"agents":rows}
@@ -271,6 +327,7 @@ class ProductStore:
             if not isinstance(target,str) or not PACKAGE.fullmatch(target):
                 fail(409,"wrong_foreground","Open an allowed app on the phone and wait for its foreground report before capturing")
             if target not in d["allowed_packages"]:fail(409,"wrong_foreground","Open an allowed application on the phone before capturing")
+            if one(c,'SELECT 1 FROM leases WHERE device_id=%s AND closed=false AND expires_at_ms>%s',(device,now_ms())):fail(409,'lease_conflict','Phone is in use')
             c.execute("INSERT INTO grants(principal_id,device_id,packages,capabilities,expires_at_ms) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(principal_id,device_id) DO UPDATE SET packages=excluded.packages,capabilities=excluded.capabilities,expires_at_ms=excluded.expires_at_ms,revoked=false",(user["principal_id"],device,d["allowed_packages"],["device.read","screen.read","events.read"],FOREVER))
         actor=OwnerCredential(user["principal_id"])
         lease=self.db.acquire(actor,device,{"job_id":"console-capture","target_package":target,"ttl_ms":30000})
@@ -284,6 +341,9 @@ class ProductStore:
             row=one(c,"SELECT m.* FROM commands m JOIN devices d USING(device_id) WHERE command_id=%s AND d.account_id=%s",(identity,user["account_id"]))
             if not row:fail(404,"not_found","Command not found")
             result=receipt(row)
+            result['request']=row['payload']
+            result['timeline']=[{'execution_status':r['payload']['execution_status'],'device_time_ms':r['payload']['device_time_ms'],'receipt_seq':r['receipt_seq']} for r in many(c,'SELECT receipt_seq,payload FROM command_receipts WHERE device_id=%s AND command_id=%s ORDER BY receipt_seq',(row['device_id'],identity))]
+            result['created_at_ms']=row['created_at_ms']
         if row["principal_id"]==user["principal_id"] and row["payload"]["name"]=="capture" and row["execution_status"] in {"executed","failed","cancelled","expired","unknown"}:
             self.db.release(OwnerCredential(user["principal_id"]),row["device_id"],row["lease_id"])
         return result

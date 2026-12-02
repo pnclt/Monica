@@ -37,7 +37,7 @@ Invoke-Checked (Join-Path $JdkRoot 'bin\jar.exe') @('cf',(Join-Path $stage 'clas
 Invoke-Checked (Join-Path $bt 'd8.bat') (@('--min-api','30','--lib',$platform,'--output',(Join-Path $stage 'dex'),(Join-Path $stage 'classes.jar'))+$libraries)
 Invoke-Checked (Join-Path $bt 'aapt2.exe') @('compile','--dir',(Join-Path $PSScriptRoot 'app\src\main\res'),'-o',(Join-Path $stage 'resources.zip'))
 $linkArgs=@('link','-o',(Join-Path $stage 'unsigned.apk'),'-I',$platform,'--manifest',(Join-Path $PSScriptRoot 'app\src\main\AndroidManifest.xml'),
-    '--min-sdk-version','30','--target-sdk-version','34','--version-code','8','--version-name','0.7.0',(Join-Path $stage 'resources.zip'))
+    '--min-sdk-version','30','--target-sdk-version','34','--version-code','9','--version-name','0.8.0',(Join-Path $stage 'resources.zip'))
 if($Debug) { $linkArgs+= '--debug-mode' }
 Invoke-Checked (Join-Path $bt 'aapt2.exe') $linkArgs
 Invoke-Checked (Join-Path $JdkRoot 'bin\jar.exe') @('uf',(Join-Path $stage 'unsigned.apk'),'-C',(Join-Path $stage 'dex'),'classes.dex')

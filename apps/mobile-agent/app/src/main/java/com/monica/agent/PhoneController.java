@@ -68,6 +68,23 @@ final class PhoneController {
         if(root!=null) { try { if(root.getPackageName()!=null)return root.getPackageName().toString(); } finally { root.recycle(); } }
         return "unknown";
     }
+    /** Fail closed for dialogs/shades/other app windows; only system bars and our target-bound IME may overlay. */
+    boolean streamWindowSafe(String target) {
+        if(!target.equals(activePackage()))return false;
+        android.view.WindowManager wm=service.getSystemService(android.view.WindowManager.class);android.view.WindowMetrics metrics=wm.getMaximumWindowMetrics();android.graphics.Rect display=metrics.getBounds();
+        android.graphics.Insets bars=metrics.getWindowInsets().getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()|android.view.WindowInsets.Type.navigationBars()|android.view.WindowInsets.Type.displayCutout());
+        boolean confirmed=false;
+        for(AccessibilityWindowInfo window:service.getWindows()) {
+            android.graphics.Rect bounds=new android.graphics.Rect();window.getBoundsInScreen(bounds);if(bounds.isEmpty())continue;
+            int type=window.getType();AccessibilityNodeInfo root=window.getRoot();String pkg=null;try { if(root!=null&&root.getPackageName()!=null)pkg=root.getPackageName().toString(); }finally { if(root!=null)root.recycle(); }
+            if(type==AccessibilityWindowInfo.TYPE_APPLICATION) { if(!target.equals(pkg))return false;if(window.isActive()||window.isFocused())confirmed=true;continue; }
+            if(type==AccessibilityWindowInfo.TYPE_INPUT_METHOD&&service.getPackageName().equals(pkg)&&target.equals(AgentInputMethodService.editorPackage()))continue;
+            boolean inBar=bounds.bottom<=display.top+bars.top||bounds.top>=display.bottom-bars.bottom||bounds.right<=display.left+bars.left||bounds.left>=display.right-bars.right;
+            if(type==AccessibilityWindowInfo.TYPE_SYSTEM&&inBar&&!window.isActive()&&!window.isFocused())continue;
+            return false;
+        }
+        return confirmed;
+    }
     private void guard() {
         if(NATIVE_OPERATIONS.busy())throw new IllegalStateException("原生手势尚未结算，禁止下一操作");
         if(AgentAccessibilityService.instance!=service||!ServiceAccess.enabled(service))throw new IllegalStateException("手机控制服务或授权已断开");

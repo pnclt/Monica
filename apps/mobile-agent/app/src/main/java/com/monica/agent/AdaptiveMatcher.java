@@ -45,12 +45,12 @@ final class AdaptiveMatcher implements AutoCloseable {
             profiles.add(p);
         }
     }
-    private static int priority(String role) { return Arrays.asList("back","more","add","voice","emoji").indexOf(role); }
+    private static int priority(String role) { return Arrays.asList("back","more","voice","emoji","add").indexOf(role); }
     private static double cx(Rect r) { return r.x+r.width/2.; }
     private static double cy(Rect r) { return r.y+r.height/2.; }
     JSONObject classify(Mat rgb) throws Exception {
         Mat gray=new Mat();Imgproc.cvtColor(rgb,gray,Imgproc.COLOR_BGR2GRAY);
-        JSONObject scores=new JSONObject(),details=new JSONObject();String selected="unknown";int matches=0;
+        JSONObject scores=new JSONObject(),details=new JSONObject();String selected="unknown";int matches=0,candidates=0;
         int width=gray.cols(),height=gray.rows();
         try {
             for(Profile p:profiles) {
@@ -64,8 +64,8 @@ final class AdaptiveMatcher implements AutoCloseable {
                     else band=new double[]{.75,.43,1,.98};
                     int x0=(int)Math.round(band[0]*width),y0=(int)Math.round(band[1]*height),x1=(int)Math.round(band[2]*width),y1=(int)Math.round(band[3]*height);
                     if("wechat.chat".equals(p.page)&&"add".equals(a.role))x0=(int)Math.round(width*.88);
-                    Rect row=positions.get("add");
-                    if("wechat.chat".equals(p.page)&&row!=null&&("voice".equals(a.role)||"emoji".equals(a.role))) {
+                    Rect row=positions.get("voice");
+                    if("wechat.chat".equals(p.page)&&row!=null&&("add".equals(a.role)||"emoji".equals(a.role))) {
                         double margin=a.original.rows()*width/(double)p.width;
                         y0=Math.max(y0,(int)Math.round(cy(row)-margin));y1=Math.min(y1,(int)Math.round(cy(row)+margin));
                     }
@@ -94,13 +94,14 @@ final class AdaptiveMatcher implements AutoCloseable {
                     }
                     JSONObject item=new JSONObject().put("score",best);
                     if(location!=null) { positions.put(a.role,location);item.put("bounds",new JSONArray(new int[]{location.x,location.y,location.x+location.width,location.y+location.height})); }
-                    evidence.put(a.role,item);score=Math.min(score,best);if(score<.6)break;
+                    evidence.put(a.role,item);if(!("wechat.chat".equals(p.page)&&"add".equals(a.role)))score=Math.min(score,best);if(score<.6)break;
                 }
+                boolean composerCandidate=false;
                 if(score>=.85&&"wechat.chat".equals(p.page)) {
                     Rect back=positions.get("back"),more=positions.get("more"),voice=positions.get("voice"),emoji=positions.get("emoji"),add=positions.get("add");
-                    if(back==null||more==null||voice==null||emoji==null||add==null||cx(voice)>=cx(emoji)||cx(emoji)>=cx(add)
-                        ||Math.max(cy(voice),Math.max(cy(emoji),cy(add)))-Math.min(cy(voice),Math.min(cy(emoji),cy(add)))>height*.025
+                    if(back==null||more==null||voice==null||emoji==null||cx(voice)>=cx(emoji)||Math.abs(cy(voice)-cy(emoji))>height*.025
                         ||Math.abs(cy(back)-cy(more))>height*.02||cy(back)>=cy(voice))score=0;
+                    else { boolean addOk=add!=null&&evidence.getJSONObject("add").optDouble("score",-1)>=.85&&cx(emoji)<cx(add)&&Math.abs(cy(add)-cy(voice))<=height*.025;if(!addOk)composerCandidate=true; }
                 }
                 if(score>=.85&&"wechat.home".equals(p.page)) {
                     Rect tab=positions.get("wechat_tab");
@@ -112,9 +113,9 @@ final class AdaptiveMatcher implements AutoCloseable {
                     }
                 }
                 scores.put(p.name,score);details.put(p.name,evidence);
-                if(score>=.85) { matches++;selected=p.page;p.previous=new HashMap<>(positions);p.lastWidth=width;p.lastHeight=height; }
+                if(score>=.85) { if(composerCandidate)candidates++;else { matches++;selected=p.page; }p.previous=new HashMap<>(positions);p.lastWidth=width;p.lastHeight=height; }
             }
-            return new JSONObject().put("page",matches==1?selected:"unknown").put("scores",scores).put("anchors",details);
+            return new JSONObject().put("page",matches==1?selected:"unknown").put("chat_composer_candidate",matches==0&&candidates==1).put("scores",scores).put("anchors",details);
         } finally { gray.release(); }
     }
     @Override public void close() { for(Profile p:profiles)for(Anchor a:p.anchors)a.close(); }

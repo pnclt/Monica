@@ -65,3 +65,8 @@ CREATE TABLE IF NOT EXISTS console_sessions(
  session_hash text PRIMARY KEY,user_id text NOT NULL REFERENCES console_users,csrf_hash text NOT NULL,
  csrf_token text NOT NULL,expires_at_ms bigint NOT NULL,revoked boolean NOT NULL DEFAULT false);
 CREATE TABLE IF NOT EXISTS product_settings(name text PRIMARY KEY,value text NOT NULL);
+ALTER TABLE product_identities ADD COLUMN IF NOT EXISTS role_prompt text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS remote_inputs(
+ input_id text PRIMARY KEY,account_id text NOT NULL REFERENCES accounts,user_id text NOT NULL REFERENCES console_users,
+ session_id text NOT NULL,device_id text NOT NULL REFERENCES devices,body_sha256 text NOT NULL,created_at_ms bigint NOT NULL);
+CREATE INDEX IF NOT EXISTS remote_inputs_created ON remote_inputs(created_at_ms);

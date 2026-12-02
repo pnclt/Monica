@@ -70,7 +70,7 @@ recovery/concurrency, nonce replay, signed PNG/current grant, 101/WS replay,
 console Origin/CSRF/recovery preservation, pause and capture exclusion. These are
 protocol/module checks; actual browser, phone and cloud acceptance are separate.
 
-Authenticated `monica.executor.v1` REST/WSS service using real PostgreSQL. The phone initiates a TLS connection; this module never uses ADB, runs an LLM, sends a WeChat message, or reports a queued command as a completed business task.
+Authenticated `monica.executor.v1` REST/WSS service using real PostgreSQL. The phone initiates the network connection; phone operations do not use ADB. Earlier relay-only versions delegated all model calls to external Agents. The current source also includes an owner-configured managed notification worker that calls model APIs and can submit authorized phone actions. It does not host model weights or treat a queued command as a completed business task.
 
 The ECS deployment also supports an explicitly selected HTTP/WS development edge at `/monica`, as requested for this installation. Set `MONICA_PUBLIC_SCHEME=http`, enable the phone's HTTP test checkbox, and opt the Agent client in separately. The proxy still uses verified native TLS to this service; public credentials and payloads have no transport encryption in that mode. See the [ECS deployment instructions](../../deploy/phone-relay/deploy.README.md). No connection failure automatically falls back to HTTP.
 
@@ -82,6 +82,81 @@ The normative contract is [`contracts/phone-executor/v1/CONTRACT.md`](../../cont
 - Persistent notification events with contiguous ACK watermarks and per-reader authenticated cursors; Agent App filtering is independent of device transport ACK.
 - Authenticated bounded PNG storage/download, validating chunk bounds/CRC/IHDR/IEND without decompressing image data; no public static directory, arbitrary fetch URL, FileResponse or Range parsing.
 - Local CLI administration; generated secrets go to the explicitly specified output file, not routine console output.
+
+## Managed Agents and external Skill Agents
+
+The product console now provides both modes. Managed Agents are created disabled,
+and saving changes disables the previous configuration until the owner explicitly
+enables it again. The owner selects a role, one phone, App packages, capabilities,
+notification triggers, optional WeChat reply permission and a model connection.
+Role instructions cannot expand grants. `device.read` and `events.read` are basic;
+`screen.read` is optional, and `ui.control` requires screen access. Notification-only
+feedback does not acquire a screen lease. Agent grants cannot include Monica's
+own App.
+
+Model providers are `openai_compatible`, `qwen_native` (explicit text or multimodal
+API style), and `codex_bot`. A configured model means the required configuration
+exists, not that an API request has succeeded. Secrets are not returned to the
+console, bundled into the Skill/APK or included in ordinary logs; preserve the
+managed private directory together with the database when moving deployments.
+HTTP model endpoints require their own explicit opt-in. Deployment-level trusted
+private hosts are an administrator setting, not an editable browser allowlist.
+
+In product mode the managed worker starts with the service and uses a PostgreSQL
+leader lock. Creating or enabling an Agent does not prove that worker is healthy.
+The console reports actual worker running/leader status, heartbeat and sanitized
+error code separately from model configuration and each Agent's last task.
+`GET /api/console/managed-agents` supplies `{agents,worker,notification_activity}`;
+notification activity is only scoped device/package metadata, latest notification
+time and retained count, without notification text. Older or unavailable APIs are
+shown as unavailable rather than as zero events.
+
+Only new, eligible system notifications after enabling create runs. WeChat private
+messages and group mentions have separate switches; other authorized Apps use the
+private/new-notification switch. Missing content, summaries and unmatched triggers
+do not create fabricated failed runs. Foreground WeChat conversations may produce
+no Android notification. Runs record actual stages, command IDs, reason codes,
+timing/usage and saved model feedback. Uncertain outcomes are not replayed.
+WeChat sending additionally requires `allow_reply`, screen/control permissions
+and the verified chat/input/send adapter; feedback for other Apps remains in the
+console rather than being sent to the App.
+
+External Agents retain their independent RSA identities and Skill runtime.
+Invitations and `PUT /api/console/agents/{identity}/policy` accept
+`{name,role_prompt,grants:[{device_id,packages,capabilities}]}`; the signed
+`GET /v2/agent/profile` exposes their current role and grants to the Skill.
+Authorized is a permission state, not proof that an external process is running.
+General scheduling and long-term memory still belong to that Agent's runtime.
+
+The [Codex Bot bridge](../codex-bot/README.md) is a separately deployed official
+Codex CLI runtime, not the current desktop chat. A real model request has been
+checked on the local bridge using synthetic input. The cloud bridge still needs
+its own deployment, CLI login and health verification; desktop credentials are
+not silently copied to ECS.
+
+## Browser live control
+
+Owner remote sessions use the same exclusive leases as Agents and cannot steal
+an active lease. Android MediaProjection requires explicit on-phone system
+consent. Stopping capture ends that consent session; a new capture session needs
+fresh authorization. The browser supports live JPEG viewing, tap, swipe, back,
+guarded text input, local frame pause, fullscreen and exit. Pausing the picture
+keeps the lease; exit/navigation releases it, with expiry as the fallback.
+
+The default stream limits are 720 pixels wide and 8 fps. These are configuration
+limits, not measured throughput or latency. Frames are kept only as the latest
+in-memory JPEG, not archived frame by frame. Coordinates map into the displayed
+image, excluding letterbox regions; Android already supplies its current
+orientation. Inputs use a fresh native capture and the regular guarded command
+path. Request IDs are reserved before phone work; duplicate/uncertain actions
+are not resubmitted. A capture receipt is not a successful input receipt.
+
+This phase's managed-worker/live-control source has not yet been deployed to ECS,
+and actual continuous phone streaming and the new managed notification loop
+remain pending acceptance. Prior [0.7.0 results](../../docs/consumer-delivery-validation.md)
+cover the earlier product and do not establish these new features. See the
+[technical plan](../../docs/agent-takeover-and-web-control.md) and
+[consumer guide](../../docs/consumer-quickstart.md).
 
 ## Legacy fixture/service setup
 
@@ -147,7 +222,7 @@ The real-PostgreSQL suite includes concurrent enrollment/leases, role and App-sc
 
 ## Deployment boundaries
 
-The initial service is a single ASGI process with asynchronous device connections and PostgreSQL-backed queues. Do not enable multiple ASGI workers and assume their socket dictionaries are shared. Multiple devices are independent; a single device has one UI owner. Worker/model/schedule orchestration belongs in an external Agent module.
+The service uses a single ASGI process with asynchronous device connections and PostgreSQL-backed queues. Do not enable multiple ASGI workers and assume their socket dictionaries or live frame buffers are shared. The managed worker's leader lock does not remove that connection-routing restriction. Multiple devices are independent; a single device has one UI owner. Managed notification workers share these leases with browser control and external Agents. General schedules and long-term memory remain separate Agent-runtime concerns.
 
 Current artifact rows have a 24-hour read expiry; physical file/row cleanup and configurable retention/quota administration remain deployment work. Queue timeout/revocation preserves unknown outcomes rather than automatically replaying uncertain actions. Full OAuth/MCP and a two-phase device credential rotation UX are not implemented; local admin re-enrollment/revocation is available.
 
@@ -155,7 +230,7 @@ Starlette `1.10.0` was selected from the official PyPI release metadata and chec
 
 ## Private Linux VPS deployment
 
-These are deployment instructions, not evidence of an existing VPS deployment. The verified development service currently uses a private LAN, a development CA and real PostgreSQL. No VPS credentials or production DNS were supplied for this iteration.
+The following generic systemd/Caddy example is not the installed ECS layout. The existing ECS product uses the separately documented [deployment workflow](../../deploy/phone-relay/deploy.README.md), with the owner-selected HTTP/WS public edge and verified internal TLS. The new managed-worker/live-stream source still needs deployment and acceptance; LAN/TLS and earlier ECS evidence remain recorded in their respective validation reports.
 
 One practical Ubuntu 24.04-style layout is a non-login `monica` service user, source checkout at `/opt/monica`, private config at `/etc/monica-relay/config.json`, and writable artifacts at `/var/lib/monica-relay/artifacts`. Install Python 3.12/venv and a supported PostgreSQL server using the OS/vendor instructions, then install the pinned Python dependencies in the checkout's virtual environment as above. Do not run the ASGI service as root.
 
@@ -205,4 +280,4 @@ relay.example.com {
 
 Replace the example domain. Caddy handles HTTPS and WebSocket proxying; see its [reverse proxy guide](https://caddyserver.com/docs/quick-starts/reverse-proxy) and [automatic HTTPS requirements](https://caddyserver.com/docs/automatic-https). The ASGI process trusts forwarded scheme only from loopback. Do not expose port 8780 directly in proxy mode or forward untrusted clients to the service with forged TLS headers.
 
-Start the configured service and check the deployed domain's `/health` through normal certificate validation. Then verify unauthenticated control is denied, pair a test device, use an explicitly scoped Agent grant, and repeat device/receipt/notification/failure acceptance over the public network. Rotate/revoke development credentials before deployment. A healthy relay alone does not run an Agent worker or scheduled business tasks; those are separate components.
+Start the configured service and check the deployed domain's `/health` through normal certificate validation. Then verify unauthenticated control is denied, pair a test device, use an explicitly scoped Agent grant, and repeat device/receipt/notification/failure acceptance over the public network. Rotate/revoke development credentials before deployment. A healthy HTTP endpoint alone does not prove an enabled managed worker, working model credentials or successful notification processing. Verify each separately; external Agent runtimes and scheduled business tasks still require their own deployment.

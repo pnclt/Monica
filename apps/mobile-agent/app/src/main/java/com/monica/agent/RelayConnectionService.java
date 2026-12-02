@@ -9,6 +9,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 import okhttp3.*;
 import okio.ByteString;
 
@@ -18,6 +19,8 @@ public final class RelayConnectionService extends Service {
     static volatile String status="未连接";
     final Handler main=new Handler(Looper.getMainLooper());
     final ExecutorService io=Executors.newSingleThreadExecutor(),uploads=Executors.newSingleThreadExecutor();
+    private final ExecutorService screenIo=Executors.newSingleThreadExecutor();private final AtomicReference<ScreenPacket> pendingScreen=new AtomicReference<>();private final AtomicBoolean screenDraining=new AtomicBoolean();private final AtomicInteger controlPending=new AtomicInteger();
+    private static final class ScreenPacket { final JSONObject frame;final java.util.function.BooleanSupplier live;final int epoch;final WebSocket socket;final ProductNetwork auth;final String channel;ScreenPacket(JSONObject frame,java.util.function.BooleanSupplier live,int epoch,WebSocket socket,ProductNetwork auth,String channel) { this.frame=frame;this.live=live;this.epoch=epoch;this.socket=socket;this.auth=auth;this.channel=channel; } }
     RelayConfig config;RelayStore store;RelayDispatcher dispatcher;
     private final RelayWorkGate uploadGate=new RelayWorkGate();
     JSONArray identityPackages=new JSONArray(),identityCapabilities=new JSONArray();
@@ -29,10 +32,12 @@ public final class RelayConnectionService extends Service {
     static void permissionsChanged() { RelayConnectionService s=instance;if(s!=null)s.main.post(()->{if(instance==s)s.sendCapabilities(false);}); }
     static void eventsAvailable(Context context) { RelayConnectionService s=instance;if(s!=null)try { s.io.execute(()->{if(instance==s)s.sendEvents();}); }catch(RejectedExecutionException ignored) { } }
     static void localStopped(String reason) { RelayConnectionService s=instance;if(s!=null&&s.dispatcher!=null)s.main.post(()->{if(instance!=s)return;s.dispatcher.localStop(reason);if(s.active)s.lost("本地已停止控制，重新连接仅恢复采集");}); }
-    static void stopNow(Context context) { RelayConnectionService s=instance;if(s!=null)s.shutdown();context.stopService(new Intent(context,RelayConnectionService.class)); }
+    static void stopNow(Context context) { RelayConnectionIntent.disable(context);RelayConnectionService s=instance;if(s!=null)s.shutdown();context.stopService(new Intent(context,RelayConnectionService.class)); }
+    boolean connectionActive() { return active; }
     @Override public void onCreate() { super.onCreate();instance=this;store=RelayStore.get(this);dispatcher=new RelayDispatcher(this); }
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
-        if(intent!=null&&"stop".equals(intent.getAction())) { shutdown();stopSelf();return START_NOT_STICKY; }
+        if(intent!=null&&"stop".equals(intent.getAction())) { RelayConnectionIntent.disable(this);shutdown();stopSelf();return START_NOT_STICKY; }
+        if(!RelayConnectionIntent.enabled(this)) { shutdown();stopSelf();return START_NOT_STICKY; }
         if(active)return START_NOT_STICKY;active=true;epoch++;foreground("正在连接");io.execute(()->{try { store.recover(); }catch(Exception e) { update("命令账本恢复失败"); }});connect();main.postDelayed(tick,25000);main.postDelayed(capabilitiesTick,3000);return START_NOT_STICKY;
     }
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -80,7 +85,7 @@ public final class RelayConnectionService extends Service {
         try {
             if(!store.bindingValid(binding))throw new IllegalArgumentException("Pairing binding changed");
             String type=data.getString("type");
-            if(!type.equals("ping")&&!type.equals("pong")&&!RelayConfig.PROTOCOL.equals(data.optString("protocol")))throw new IllegalArgumentException("Wrong protocol");
+            if(!type.equals("ping")&&!type.equals("pong")&&!(type.equals("screen_stop")&&!data.has("protocol"))&&!RelayConfig.PROTOCOL.equals(data.optString("protocol")))throw new IllegalArgumentException("Wrong protocol");
             if("hello".equals(type)) {
                 if(!RelayConfig.PROTOCOL.equals(data.getString("protocol"))||!config.deviceId.equals(data.getString("device_id")))throw new IllegalArgumentException("Relay identity mismatch");
                 if(data.has("control_paused")&&!(data.get("control_paused") instanceof Boolean))throw new IllegalArgumentException("Invalid control policy");serverPaused=data.optBoolean("control_paused",false);
@@ -93,6 +98,8 @@ public final class RelayConnectionService extends Service {
             } else if("lease_revoked".equals(type))dispatcher.revoke(data.getString("session_id"),data.getLong("fence"),data.optString("reason","租约撤销"));
             else if("lease_updated".equals(type))dispatcher.leaseUpdated(data.getJSONObject("lease"));
             else if("cancel".equals(type))dispatcher.cancel(data.getString("command_id"));
+            else if("screen_start".equals(type))ScreenStreamService.remoteStart(this,data);
+            else if("screen_stop".equals(type))ScreenStreamService.remoteStop(this,data);
             else if("control_policy".equals(type)) { RelayJson.keys(data,"type","protocol","control_paused");if(!(data.get("control_paused") instanceof Boolean))throw new IllegalArgumentException("Invalid control policy");serverPaused=data.getBoolean("control_paused");if(serverPaused) { uploadGate.invalidate();dispatcher.localStop("工作台已暂停控制"); }update(connectionText()); }
             else if("command".equals(type)) {
                 if(!RelayConfig.PROTOCOL.equals(data.optString("protocol"))||data.getLong("connection_generation")!=generation)throw new IllegalArgumentException("Stale connection command");dispatcher.receive(data);
@@ -110,12 +117,22 @@ public final class RelayConnectionService extends Service {
         try {
             AgentAccessibilityService service=AgentAccessibilityService.instance;boolean access=service!=null&&service.controller!=null&&ServiceAccess.enabled(this);String pkg="unknown";if(access)try { pkg=service.controller.activePackage(); }catch(Exception ignored) { }
             String selected=android.provider.Settings.Secure.getString(getContentResolver(),android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
-            JSONObject permissions=Json.obj("accessibility",access,"notification_access",MonitorController.hasAccess(this),"input_method",selected!=null&&selected.startsWith(getPackageName()+"/"),"local_allowed_packages",config.packages,"control_paused",MainActivity.paused(this),"foreground_package",pkg);
+            JSONObject permissions=Json.obj("accessibility",access,"notification_access",MonitorController.hasAccess(this),"input_method",selected!=null&&selected.startsWith(getPackageName()+"/"),"local_allowed_packages",config.packages,"control_paused",MainActivity.paused(this),"foreground_package",pkg,"screen_stream",ScreenStreamService.ready());
             String current=RelayJson.canonical(permissions);if(!force&&current.equals(lastCapabilities))return;lastCapabilities=current;
             send(Json.obj("type","capabilities","protocol",RelayConfig.PROTOCOL,"commands",new JSONArray(RelayDispatcher.COMMANDS),"permissions",permissions,"install_id",store.installId(),"execution_epoch",dispatcher.executionEpoch));
         }catch(Exception e) { update("授权状态暂时无法同步"); }
     }
-    void send(JSONObject data) { WebSocket web=socket;ProductNetwork auth=product;String channel=channelId;int current=epoch;if(!active||web==null||auth==null)return;try { io.execute(()->{if(!active||current!=epoch||socket!=web)return;try { String signed=auth.frame(data,channel);if(active&&current==epoch&&socket==web)web.send(signed); }catch(Exception e) { main.post(()->{if(current==epoch)lost("消息签名失败");}); }}); }catch(RejectedExecutionException ignored) { } }
+    void send(JSONObject data) { WebSocket web=socket;ProductNetwork auth=product;String channel=channelId;int current=epoch;if(!active||web==null||auth==null)return;controlPending.incrementAndGet();try { io.execute(()->{try { if(!active||current!=epoch||socket!=web)return;String signed=auth.frame(data,channel);if(active&&current==epoch&&socket==web)web.send(signed); }catch(Exception e) { main.post(()->{if(current==epoch)lost("消息签名失败");}); }finally { controlPending.decrementAndGet(); }}); }catch(RejectedExecutionException ignored) { controlPending.decrementAndGet(); } }
+    void sendScreenFrame(JSONObject data,java.util.function.BooleanSupplier live) {
+        if(!active||socket==null||product==null||!live.getAsBoolean())return;pendingScreen.set(new ScreenPacket(data,live,epoch,socket,product,channelId));drainScreen();
+    }
+    private void drainScreen() {
+        if(!screenDraining.compareAndSet(false,true))return;
+        try { screenIo.execute(()->{try { ScreenPacket p;while((p=pendingScreen.getAndSet(null))!=null) {
+            if(!active||p.epoch!=epoch||socket!=p.socket||!p.live.getAsBoolean()||p.socket.queueSize()>128*1024||controlPending.get()>0)continue;
+            String signed=p.auth.frame(p.frame,p.channel);if(active&&p.epoch==epoch&&socket==p.socket&&p.live.getAsBoolean()&&controlPending.get()==0&&p.socket.queueSize()<=128*1024)p.socket.send(signed);
+        }}catch(Exception error) { ScreenStreamService.stopAll("stream_signing_failed"); }finally { screenDraining.set(false);if(pendingScreen.get()!=null)drainScreen(); }}); }catch(RejectedExecutionException ignored) { screenDraining.set(false);pendingScreen.set(null); }
+    }
     String bindingTicket() { return binding; }
     long serverNow() { return serverAtHello>0?serverAtHello+(SystemClock.elapsedRealtime()-elapsedAtHello):System.currentTimeMillis()+serverOffset; }
     void persistReceipt(JSONObject data) {
@@ -140,11 +157,11 @@ public final class RelayConnectionService extends Service {
         main.postDelayed(tick,25000);
     }
     private void lost(String text) {
-        if(!active)return;epoch++;uploadGate.invalidate();generation=0;serverPaused=false;connecting=false;lastCapabilities=null;WebSocket old=socket;OkHttpClient oldClient=client;socket=null;client=null;product=null;channelId=null;dispatcher.disconnected(text);cleanup(oldClient,old);update(text);
+        if(!active)return;epoch++;pendingScreen.set(null);uploadGate.invalidate();generation=0;serverPaused=false;connecting=false;lastCapabilities=null;WebSocket old=socket;OkHttpClient oldClient=client;socket=null;client=null;product=null;channelId=null;dispatcher.disconnected(text);cleanup(oldClient,old);update(text);
         long delay=Math.min(60000,1000L*(1L<<Math.min(6,connectionAttempt++)))+new Random().nextInt(500);main.postDelayed(this::connect,delay);
     }
     private void shutdown() {
-        active=false;epoch++;uploadGate.invalidate();generation=0;serverPaused=false;connecting=false;main.removeCallbacks(tick);main.removeCallbacks(capabilitiesTick);lastCapabilities=null;WebSocket old=socket;OkHttpClient oldClient=client;socket=null;client=null;if(dispatcher!=null)dispatcher.disconnected("用户停止连接");product=null;channelId=null;cleanup(oldClient,old);status="已停止连接";stopForeground(STOP_FOREGROUND_REMOVE);
+        active=false;epoch++;pendingScreen.set(null);uploadGate.invalidate();generation=0;serverPaused=false;connecting=false;main.removeCallbacks(tick);main.removeCallbacks(capabilitiesTick);lastCapabilities=null;WebSocket old=socket;OkHttpClient oldClient=client;socket=null;client=null;if(dispatcher!=null)dispatcher.disconnected("用户停止连接");product=null;channelId=null;cleanup(oldClient,old);status="已停止连接";stopForeground(STOP_FOREGROUND_REMOVE);
     }
     private static void cleanup(OkHttpClient oldClient,WebSocket oldSocket) {
         if(oldClient==null&&oldSocket==null)return;
@@ -157,5 +174,5 @@ public final class RelayConnectionService extends Service {
             }
         });
     }
-    @Override public void onDestroy() { shutdown();if(instance==this)instance=null;io.shutdown();uploads.shutdownNow();super.onDestroy(); }
+    @Override public void onDestroy() { shutdown();if(instance==this)instance=null;io.shutdown();uploads.shutdownNow();screenIo.shutdownNow();super.onDestroy(); }
 }

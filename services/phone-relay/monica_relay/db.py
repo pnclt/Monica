@@ -53,6 +53,7 @@ class Database:
     def migrate(self):
         with self.connect() as c:
             c.execute(Path(__file__).with_name("schema.sql").read_text())
+            c.execute(Path(__file__).with_name('managed_agents.sql').read_text())
             c.execute("INSERT INTO server_secrets(name,value) VALUES('cursor',%s) ON CONFLICT DO NOTHING", (secret("cursor"),))
 
     def _new_credential(self, c, kind, account, *, device=None, principal=None, parent=None, ttl=604800000, version=1):

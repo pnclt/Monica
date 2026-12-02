@@ -81,9 +81,10 @@ def configure(root, inputs):
               'ssl_certfile': '/run/monica/server.pem', 'ssl_keyfile': '/run/monica/server-key.pem',
               'product_mode': True, 'public_base_url': value['base_url'],
               'product_private_dir': '/var/lib/monica/product-private',
+              'model_trusted_private_hosts': ['monica-codex-bot'],
               'console_cookie_secure': value['public_scheme'] == 'https',
               'consumer_apk_path': '/var/lib/monica/downloads/monica.apk',
-              'consumer_apk_version': '0.7.0',
+              'consumer_apk_version': '0.8.0',
               'skill_package_dir': '/app/integrations/phone-executor'}
     write_private(private / 'config.json', json.dumps(config), owner=True)
     write_private(private / 'input.json', json.dumps(value))

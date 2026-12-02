@@ -38,7 +38,8 @@ public final class RelayCancellationCheck {
             check(!RelayBindingPolicy.activate("old-claim","new-claim",false),"Late pairing claim revived old identity");
             check(!RelayBindingPolicy.activate("new-claim","new-claim",true),"Pairing replaced an active binding");
             check(RelayBindingPolicy.activate("new-claim","new-claim",false),"Fresh explicit pairing was rejected");
-            System.out.println("Relay cancellation/handover/binding/TLS-cleanup checks passed: 19 invariants with deterministic executor/latch scheduling");
+            check(!ConnectionIntentPolicy.restore(false,"current","current",true),"Explicit stop was auto-restored");check(!ConnectionIntentPolicy.restore(true,"old","new",true),"Previous binding's connection intent inherited");check(!ConnectionIntentPolicy.restore(true,"current","current",false),"Missing configuration auto-restored");check(!ConnectionIntentPolicy.restore(true,null,"current",true),"Legacy absent intent treated as consent");check(ConnectionIntentPolicy.restore(true,"current","current",true),"Explicit enabled binding failed to restore");
+            System.out.println("Relay cancellation/handover/binding/TLS-cleanup/connection-intent checks passed: 24 invariants with deterministic executor/latch scheduling");
         }finally { queue.shutdownNow(); }
     }
 }

@@ -10,11 +10,11 @@ import java.util.*;
 
 /** Consumer home: explicit connection, permissions and local pause; never task planning. */
 public final class MainActivity extends Activity {
-    private final Handler handler=new Handler(Looper.getMainLooper());private TextView state,permissions,activity;private Button pause,accessButton,notificationButton,inputButton;private RelayConfig cfg;
+    private final Handler handler=new Handler(Looper.getMainLooper());private TextView state,permissions,activity,streamState;private Button pause,accessButton,notificationButton,inputButton,streamButton;private RelayConfig cfg;
     private final Runnable refresh=new Runnable() { public void run() { update();handler.postDelayed(this,2000); } };
     @Override public void onCreate(Bundle saved) { super.onCreate(saved);UsbState.get(this);getSharedPreferences("model",0).edit().clear().commit();getSharedPreferences("resume",0).edit().clear().commit();getSharedPreferences("executor",0).edit().putBoolean("agent_settings_retired",true).commit(); }
     private void render() {
-        state=null;pause=null;activity=null;
+        state=null;pause=null;activity=null;streamState=null;streamButton=null;
         LinearLayout body=Ui.column(this);ScrollView scroll=new ScrollView(this);scroll.addView(body);setContentView(scroll);body.addView(Ui.text(this,"Monica",32));
         try { cfg=RelayConfig.load(this); }catch(Exception ignored) { cfg=null; }
         if(cfg==null) {
@@ -29,12 +29,13 @@ public final class MainActivity extends Activity {
         notificationButton=Ui.secondary(this,rows,"",v->startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         inputButton=Ui.secondary(this,rows,"",v->new AlertDialog.Builder(this).setTitle("中文输入授权").setMessage("先在系统设置启用Monica中文输入，再从键盘选择器选中。可随时切回原键盘；密码和已有草稿不会被覆盖。").setNegativeButton("选择键盘",(d,w)->((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker()).setPositiveButton("启用输入法",(d,w)->startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))).show());
         if(cfg!=null) {
+            LinearLayout streamCard=Ui.card(this,body);streamCard.addView(Ui.text(this,"实时投屏",20));streamState=Ui.text(this,"",14);streamCard.addView(streamState);streamButton=Ui.secondary(this,streamCard,"",v->{if(ScreenStreamService.ready())ScreenStreamService.stopAll("user_stopped");else startActivity(new Intent(this,ScreenConsentActivity.class));update();});streamCard.addView(Ui.text(this,"请在系统授权中选择整个屏幕，仅在授权App与有效会话内发送画面。结束、断开或暂停后需重新授权。",13));
             LinearLayout appsCard=Ui.card(this,body);appsCard.addView(Ui.text(this,"授权App",20));appsCard.addView(Ui.text(this,appNames(cfg.packages),16));Ui.link(this,appsCard,"管理授权范围",v->allowedApps());LinearLayout recent=Ui.card(this,body);recent.addView(Ui.text(this,"最近活动",20));activity=Ui.text(this,"",14);recent.addView(activity);
         }
         Ui.link(this,body,"高级",v->new AlertDialog.Builder(this).setItems(new String[]{"本地视觉与执行检查","通知采集设置"},(d,w)->startActivity(new Intent(this,w==0?DeveloperToolsActivity.class:NotificationSettingsActivity.class))).setNegativeButton("返回",null).show());update();
     }
     static boolean paused(Context c) { return c.getSharedPreferences("product",0).getBoolean("control_paused",false); }
-    private void startConnection() { try { if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},31);startForegroundService(new Intent(this,RelayConnectionService.class)); }catch(Exception e) { Toast.makeText(this,"暂时无法连接，请在连接设置重试",Toast.LENGTH_LONG).show(); } }
+    private void startConnection() { try { if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},31);RelayConnectionIntent.enableAndStart(this); }catch(Exception e) { Toast.makeText(this,"暂时无法连接，请在连接设置重试",Toast.LENGTH_LONG).show(); } }
     private String label(String pkg) { if(pkg.equals(getPackageName()))return "Monica 执行器";if(pkg.equals("com.tencent.mm"))return "微信";try { return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString(); }catch(Exception e) { return pkg; } }
     private String appNames(String packages) { StringJoiner out=new StringJoiner("、");for(String p:packages.split(","))if(!p.isEmpty())out.add(label(p));return out.length()==0?"暂无本机授权App":out.toString(); }
     private void allowedApps() {
@@ -47,7 +48,8 @@ public final class MainActivity extends Activity {
         boolean notifications=MonitorController.hasAccess(this);if(permissions!=null)permissions.setText((access?"✓ 手机控制已开启":"手机控制待开启")+" · "+(notifications?"✓ 通知已开启":"通知待开启")+"\n"+(ime?"✓ 中文输入已选中":"中文输入待选择"));if(accessButton!=null)Ui.permissionState(this,accessButton,"手机控制",access);if(notificationButton!=null)Ui.permissionState(this,notificationButton,"通知访问",notifications);if(inputButton!=null)Ui.permissionState(this,inputButton,"中文输入",ime);
         if(state!=null) { boolean stopped=paused(this),remote=RelayConnectionService.instance!=null&&RelayConnectionService.instance.serverPaused;state.setText(remote?"工作台已暂停 · 需在工作台恢复":stopped?"本机已暂停控制":RelayConnectionService.instance!=null&&RelayConnectionService.instance.generation>0?"手机已连接":"等待连接");state.setTextColor(remote||stopped?Ui.PURPLE:Ui.GREEN);pause.setText(stopped?"恢复本机控制":"暂停本机控制");Ui.styleButton(this,pause,stopped?0:2); }
         if(activity!=null)try { activity.setText(RelayStore.get(this).recentSummary()); }catch(Exception e) { activity.setText("暂时无法读取活动"); }
+        if(streamState!=null)streamState.setText(ScreenStreamService.status);if(streamButton!=null) { boolean ready=ScreenStreamService.ready();streamButton.setText(ready?"停止投屏":"开启实时投屏");Ui.styleButton(this,streamButton,ready?2:1); }
     }
-    @Override protected void onResume() { super.onResume();render();RelayConnectionService.permissionsChanged();handler.post(refresh); }
+    @Override protected void onResume() { super.onResume();RelayConnectionIntent.restoreIfEnabled(this);render();RelayConnectionService.permissionsChanged();handler.post(refresh); }
     @Override protected void onPause() { handler.removeCallbacks(refresh);super.onPause(); }
 }

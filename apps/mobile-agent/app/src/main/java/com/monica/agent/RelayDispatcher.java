@@ -20,11 +20,13 @@ final class RelayDispatcher {
     RelayDispatcher(RelayConnectionService bridge) { this.bridge=bridge;executionEpoch=bridge.store.nextEpoch(); }
     void connected(long value) { disconnected("新连接代次");generation=value;executionEpoch=bridge.store.nextEpoch(); }
     void disconnected(String reason) {
+        ScreenStreamService.stopAll("device_offline");
         acceptanceGate.invalidate();
         if(active!=null)finish("unknown",new JSONObject(),"effect_unknown",reason);while(!queue.isEmpty()) { JSONObject item=queue.remove();emit(item,"cancelled",new JSONObject(),"device_offline",reason); }
         resetController();session=null;lease=null;generation=0;sources.clear();executionEpoch=bridge.store.nextEpoch();
     }
     void localStop(String reason) {
+        ScreenStreamService.stopAll("policy_changed");
         acceptanceGate.invalidate();
         if(session!=null)EventLog.lifecycle(bridge,"executor_control_stopped");
         if(session!=null)bridge.store.revoke(session,fence);if(active!=null)finish(submitted?"unknown":"cancelled",new JSONObject(),submitted?"effect_unknown":"cancelled",reason);
@@ -35,6 +37,20 @@ final class RelayDispatcher {
         if(id.equals(session)&&value>=fence)localStop(reason);
         Iterator<JSONObject> iterator=queue.iterator();while(iterator.hasNext()) { JSONObject item=iterator.next();if(id.equals(item.optJSONObject("command").optString("session_id"))) { iterator.remove();emit(item,"cancelled",new JSONObject(),"policy_changed",reason); } }
     }
+    String streamGuard(ScreenStreamPolicy.Request request) {
+        try {
+            long time=now();if(generation==0||bridge.generation!=generation)return "device_offline";
+            if(MainActivity.paused(bridge)||bridge.serverPaused)return "control_paused";
+            if(session==null||lease==null||!session.equals(request.session)||fence!=request.fence||bridge.store.revoked(session))return "stale_fence";
+            if(time>=leaseExpiry||time>=request.expires||request.expires>leaseExpiry)return "expired";
+            if(!request.target.equals(lease.getString("target_package"))||!bridge.config.permits(request.target)||!contains(identityAllowed(),request.target)||!contains(lease.getJSONArray("allowed_packages"),request.target)||!contains(lease.getJSONArray("capabilities"),"screen.read")||!contains(bridge.identityCapabilities,"screen.read"))return "forbidden";
+            AgentAccessibilityService current=AgentAccessibilityService.instance;if(current==null||current!=service||current.controller==null||!ServiceAccess.enabled(bridge)||current.controller.sessionToken()!=controllerToken||!current.controller.isArmed())return "permission_required";
+            if(bridge.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()||!bridge.getSystemService(android.os.PowerManager.class).isInteractive())return "screen_locked";
+            if(!current.controller.streamWindowSafe(request.target))return "wrong_foreground";
+            return null;
+        }catch(Exception e) { return "permission_required"; }
+    }
+    private JSONArray identityAllowed() { return bridge.identityPackages; }
     void leaseUpdated(JSONObject updated) throws Exception {
         if(session==null||!session.equals(updated.getString("session_id"))||updated.getLong("fence")!=fence||bridge.store.revoked(session))return;
         if(now()>=leaseExpiry) { localStop("租约已到期，不能通过迟到续约恢复");return; }
