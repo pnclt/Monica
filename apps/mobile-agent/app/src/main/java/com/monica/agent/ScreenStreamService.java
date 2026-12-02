@@ -20,24 +20,26 @@ public final class ScreenStreamService extends Service {
     private final Handler main=new Handler(Looper.getMainLooper());private HandlerThread captureThread;private Handler capture;
     private MediaProjection projection;private VirtualDisplay display;private volatile ImageReader reader;
     private volatile boolean authorized;private volatile long epoch;private volatile ScreenStreamPolicy.Request request;
+    private volatile boolean windowReady;private final StreamWindowPolicy.Transition transition=new StreamWindowPolicy.Transition();
     private RelayConnectionService bridge;private String binding;private long connectionGeneration;
     private volatile int sourceWidth,sourceHeight,width,height;private int density;private volatile boolean encoding;private long lastFrame,seq;
-    private final Runnable watch=new Runnable() { public void run() { if(!authorized)return;String error=guard();if(error!=null) { stop(error);return; }main.postDelayed(this,100); } };
+    private final ScreenStreamPolicy.FrameClock frameClock=new ScreenStreamPolicy.FrameClock();private volatile long lastRealImageElapsed;private long streamStarted,lastRefreshElapsed;private volatile long lastClockLog;private boolean clockLogged;
+    private final Runnable watch=new Runnable() { public void run() { if(!authorized)return;if(!checkScope()) { if(authorized)main.postDelayed(this,100);return; }if(request!=null) { long now=SystemClock.elapsedRealtime();if(ScreenStreamPolicy.stalled(now,lastRealImageElapsed,streamStarted)) { stop("capture_stalled");return; }if(ScreenStreamPolicy.refreshDue(now,lastRealImageElapsed,lastRefreshElapsed,streamStarted,encoding))freshSurface(); }main.postDelayed(this,100); } };
     static boolean ready() { ScreenStreamService s=instance;return s!=null&&s.authorized; }
-    static void foregroundChanged() { ScreenStreamService s=instance;if(s!=null&&s.authorized)s.main.post(()->{if(s.authorized) { String error=s.guard();if(error!=null)s.stop(error); }}); }
+    static void foregroundChanged() { ScreenStreamService s=instance;if(s!=null&&s.authorized)s.main.post(()->{if(s.authorized)s.checkScope();}); }
     static void stopAll(String code) { ScreenStreamService s=instance;if(s!=null) { if(Looper.myLooper()==Looper.getMainLooper())s.stop(code);else s.main.post(()->s.stop(code)); } }
     static void remoteStart(RelayConnectionService bridge,JSONObject value) {
         String id=value.optString("stream_id","");
         try {
             ScreenStreamPolicy.Request next=new ScreenStreamPolicy.Request(value,bridge.serverNow());String denied=bridge.dispatcher.streamGuard(next);
-            if(denied!=null) { report(bridge,id,"failed",denied);return; }
+            if(denied!=null&&!("foreground_pending".equals(denied)&&instance!=null&&instance.request!=null&&instance.request.sameScope(next))) { report(bridge,id,"failed",denied);return; }
             ScreenStreamService s=instance;if(s==null||!s.authorized) { report(bridge,id,"permission_required","screen_permission_required");return; }
             if(s.bridge!=bridge||s.connectionGeneration!=bridge.generation||!bridge.store.bindingValid(s.binding)) { s.stop("device_offline");report(bridge,id,"failed","device_offline");return; }
             if(s.request!=null) {
                 if(!s.request.renew(next,bridge.serverNow())) { report(bridge,id,"failed","stream_conflict");return; }
                 report(bridge,id,"ready","ok");return;
             }
-            s.request=next;s.epoch++;s.seq=0;s.lastFrame=0;status="正在投屏";s.resize(s.sourceWidth,s.sourceHeight);if(!s.authorized)return;s.freshSurface();if(s.authorized)report(bridge,id,"ready","ok");
+            s.request=next;s.windowReady=true;s.transition.clear();s.epoch++;s.seq=0;s.lastFrame=0;s.streamStarted=SystemClock.elapsedRealtime();status="正在投屏";s.resize(s.sourceWidth,s.sourceHeight);if(!s.authorized)return;s.freshSurface();if(s.authorized)report(bridge,id,"ready","ok");
         }catch(Exception e) { report(bridge,id,"failed","invalid_request"); }
     }
     static void remoteStop(RelayConnectionService bridge,JSONObject data) {
@@ -74,12 +76,12 @@ public final class ScreenStreamService extends Service {
         if(!authorized||sw<1||sh<1)return;int max=request==null?720:request.maxWidth;int[] size=ScreenStreamPolicy.size(sw,sh,max);
         DisplayMetrics nativeSize=new DisplayMetrics();getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(nativeSize);if(sw!=nativeSize.widthPixels||sh!=nativeSize.heightPixels) { stop("full_display_required");return; }
         if(sourceWidth==sw&&sourceHeight==sh&&width==size[0]&&height==size[1])return;
-        epoch++;sourceWidth=sw;sourceHeight=sh;width=size[0];height=size[1];ImageReader old=reader;ImageReader replacement=createReader(width,height);reader=replacement;
+        epoch++;lastRefreshElapsed=SystemClock.elapsedRealtime();sourceWidth=sw;sourceHeight=sh;width=size[0];height=size[1];ImageReader old=reader;ImageReader replacement=createReader(width,height);reader=replacement;
         try { display.setSurface(null);display.resize(width,height,density);display.setSurface(replacement.getSurface()); }catch(Exception e) { stop("display_resize_failed"); }finally { if(old!=null)capture.post(old::close); }
     }
     private void freshSurface() {
-        if(!authorized||display==null)return;ImageReader old=reader;ImageReader replacement=createReader(width,height);reader=replacement;
-        try { display.setSurface(replacement.getSurface()); }catch(Exception e) { stop("capture_failed"); }finally { if(old!=null)capture.post(old::close); }
+        if(!authorized||display==null)return;epoch++;lastRefreshElapsed=SystemClock.elapsedRealtime();ImageReader old=reader;ImageReader replacement=createReader(width,height);reader=replacement;
+        try { display.setSurface(null);display.setSurface(replacement.getSurface()); }catch(Exception e) { stop("capture_failed"); }finally { if(old!=null)capture.post(old::close); }
     }
     private String guard() {
         if(!authorized)return "permission_required";
@@ -89,14 +91,30 @@ public final class ScreenStreamService extends Service {
         if(getSystemService(KeyguardManager.class).isKeyguardLocked()||!getSystemService(PowerManager.class).isInteractive())return "screen_locked";
         ScreenStreamPolicy.Request current=request;return current==null?null:bridge.dispatcher.streamGuard(current);
     }
+    /** Main-thread scope transitions drop frames immediately but allow <=500ms root/focus gaps. */
+    private boolean checkScope() {
+        String error=guard();
+        if(error==null) {
+            boolean recover=request!=null&&!windowReady;windowReady=true;transition.clear();
+            // Discard every old reader buffer after an unknown interval; only a new safe compositor sample may resume.
+            if(recover)freshSurface();return authorized;
+        }
+        if(windowReady)epoch++;windowReady=false;
+        if("foreground_pending".equals(error)&&transition.pending(SystemClock.elapsedRealtime()))return false;
+        stop("foreground_pending".equals(error)?"wrong_foreground":error);return false;
+    }
     private void image(ImageReader source) {
         Image image=null;
         try {
             image=source.acquireLatestImage();ScreenStreamPolicy.Request current=request;long ticket=epoch,now=SystemClock.elapsedRealtime();
-            if(image==null||!authorized||current==null||source!=reader||encoding||now-lastFrame<1000/current.fps)return;
-            encoding=true;lastFrame=now;final Image held=image;image=null;long capturedAt=bridge.serverNow();
+            if(image==null||!authorized||current==null||source!=reader||!windowReady)return;
+            long sourceNs=image.getTimestamp(),monoNs=System.nanoTime(),bootNs=SystemClock.elapsedRealtimeNanos(),age=frameClock.ageMs(sourceNs,monoNs,bootNs);
+            if(age<0) { if(now-lastClockLog>=5000) { lastClockLog=now;android.util.Log.i("MonicaScreen","frame_clock_rejected clock_source="+frameClock.source()+" monotonic_age_ms="+((monoNs-sourceNs)/1000000L)+" elapsed_age_ms="+((bootNs-sourceNs)/1000000L)); }return; }
+            lastRealImageElapsed=now;if(!clockLogged) { clockLogged=true;android.util.Log.i("MonicaScreen","frame_clock clock_source="+frameClock.source()+" image_age_ms="+age); }
+            if(encoding||now-lastFrame<1000/current.fps)return;
+            encoding=true;lastFrame=now;final Image held=image;image=null;long capturedAt=bridge.serverNow()-age;
             main.post(()->{
-                if(!ticket(ticket,current)||guard()!=null) { held.close();encoding=false;if(authorized)stop("scope_changed");return; }
+                if(!ticket(ticket,current)||!checkScope()||!ticket(ticket,current)) { held.close();encoding=false;return; }
                 capture.post(()->encode(held,current,ticket,capturedAt));
             });
         }catch(Exception e) { if(authorized)main.post(()->stop("capture_failed")); }
@@ -110,15 +128,15 @@ public final class ScreenStreamService extends Service {
             if(encoded.length>ScreenStreamPolicy.MAX_JSON*3/4-2048)return;
             JSONObject frame=Json.obj("type","screen_frame","protocol",RelayConfig.PROTOCOL,"stream_id",current.id,"seq",++seq,"captured_at_ms",capturedAt,"width",w,"height",h,"source_width",sourceWidth,"source_height",sourceHeight,"package",current.target,"format","jpeg","data_b64",java.util.Base64.getEncoder().encodeToString(encoded));
             if(ProductCrypto.bytes(frame.toString()).length>ScreenStreamPolicy.MAX_JSON)return;
-            main.post(()->{if(ticket(ticket,current)&&guard()==null)bridge.sendScreenFrame(frame,()->ticket(ticket,current));else if(authorized)stop("scope_changed");});
+            main.post(()->{if(ticket(ticket,current)&&checkScope()&&ticket(ticket,current))bridge.sendScreenFrame(frame,()->ticket(ticket,current)&&windowReady);});
         }catch(Exception e) { if(authorized)main.post(()->stop("encoding_failed")); }
         finally { if(bitmap!=null)bitmap.recycle();image.close();encoding=false; }
     }
     private boolean ticket(long value,ScreenStreamPolicy.Request expected) { return authorized&&epoch==value&&request==expected; }
     private void stop(String code) {
         if(!authorized&&projection==null) { stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();return; }
-        authorized=false;epoch++;ScreenStreamPolicy.Request old=request;request=null;main.removeCallbacks(watch);MediaProjection retired=projection;projection=null;VirtualDisplay oldDisplay=display;display=null;ImageReader oldReader=reader;reader=null;
-        if(old!=null&&bridge!=null)report(bridge,old.id,"stopped",code);status="full_display_required".equals(code)?"请选择整个屏幕，需重新授权":"已停止投屏，需重新授权";RelayConnectionService.permissionsChanged();
+        authorized=false;windowReady=false;epoch++;ScreenStreamPolicy.Request old=request;request=null;main.removeCallbacks(watch);MediaProjection retired=projection;projection=null;VirtualDisplay oldDisplay=display;display=null;ImageReader oldReader=reader;reader=null;
+        if(old!=null&&bridge!=null)report(bridge,old.id,"capture_stalled".equals(code)?"failed":"stopped",code);status="full_display_required".equals(code)?"请选择整个屏幕，需重新授权":"已停止投屏，需重新授权";RelayConnectionService.permissionsChanged();
         if(retired!=null)try { retired.stop(); }catch(Exception ignored) { }
         if(capture!=null)capture.post(()->{if(oldDisplay!=null)oldDisplay.release();if(oldReader!=null)oldReader.close();});stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
     }

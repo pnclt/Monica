@@ -1,5 +1,6 @@
 """Real PostgreSQL product auth/session tests in isolated disposable schemas."""
 import concurrent.futures
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,9 @@ import unittest
 import uuid
 import struct
 import zlib
+import zipfile
+import subprocess
+import sys
 from unittest import mock
 
 import psycopg
@@ -85,6 +89,41 @@ class ProductTests(unittest.TestCase):
     def response_proof(self,response,audience,jti):
         claims=verify(response.headers["X-Monica-Response"],self.keys.signing.public_key(),"monica-response+jwt",self.keys.key_id,BASE|{"request_jti","status","body_sha256"},issuer=self.keys.key_id,audience=audience)
         self.assertEqual(claims["request_jti"],jti);self.assertEqual(claims["status"],response.status_code);self.assertEqual(claims["body_sha256"],digest(response.content))
+
+    def test_codex_bot_zip_requires_owner_and_is_exact_portable_source(self):
+        expected={
+            'services/codex-bot/relay_bot.py','services/codex-bot/monica_codex_bot.py','services/codex-bot/README.md',
+            'services/visual-agent/monica_visual/__init__.py','services/visual-agent/monica_visual/codex_backend.py',
+            'integrations/phone-executor/scripts/phone.py','integrations/phone-executor/scripts/rsa_auth.py',
+            'services/phone-relay/requirements.lock',
+        }
+        path='/api/console/codex-bot.zip'
+        with TestClient(self.app,base_url='https://testserver') as client:self.assertEqual(client.get(path).status_code,401)
+        with self.context() as client:
+            response=client.get(path);self.assertEqual(response.status_code,200)
+            self.assertEqual(response.headers['content-type'],'application/zip');self.assertIn('no-store',response.headers['cache-control'])
+            self.assertIn('monica-codex-bot.zip',response.headers['content-disposition'])
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                self.assertEqual(set(archive.namelist()),{'monica-codex-bot/'+name for name in expected})
+                for name in expected:self.assertEqual(archive.read('monica-codex-bot/'+name),Path(name).read_bytes())
+                with tempfile.TemporaryDirectory(dir='services/phone-relay/build/tests') as folder:
+                    archive.extractall(folder)
+                    package=Path(folder).resolve()/'monica-codex-bot'
+                    process=subprocess.run([sys.executable,str(package/'services/codex-bot/relay_bot.py'),'--help'],cwd=package,capture_output=True,timeout=15)
+                    self.assertEqual(process.returncode,0);self.assertIn(b'--state-dir',process.stdout)
+            with self.db.connect() as c:c.execute('UPDATE console_sessions SET revoked=true WHERE user_id=%s',(self.user['user_id'],))
+            self.assertEqual(client.get(path).status_code,401)
+
+    def test_codex_bot_zip_unavailable_for_missing_or_symlinked_file(self):
+        from monica_relay.console import Console
+        console=Console(self.app.state.relay,self.config|{'codex_bot_source_root':self.private.name})
+        with self.assertRaises(RelayError) as error:console.codex_bot_zip()
+        self.assertEqual(error.exception.status,404)
+        console=Console(self.app.state.relay,self.config)
+        original=Path.is_symlink
+        def symlink(path):return path.name=='codex-bot' or original(path)
+        with mock.patch.object(Path,'is_symlink',symlink),self.assertRaises(RelayError) as error:console.codex_bot_zip()
+        self.assertEqual(error.exception.status,404)
 
     def test_registration_recovery_atomic_nonce_binding_and_signed_response(self):
         invitation=self.invite();body,raw,jti=self.registration(invitation)

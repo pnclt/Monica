@@ -14,6 +14,17 @@ from starlette.routing import Route
 
 from .core import RelayError, exact, fail, now_ms, sha, strict_json
 
+CODEX_BOT_FILES=(
+    'services/codex-bot/relay_bot.py',
+    'services/codex-bot/monica_codex_bot.py',
+    'services/codex-bot/README.md',
+    'services/visual-agent/monica_visual/__init__.py',
+    'services/visual-agent/monica_visual/codex_backend.py',
+    'integrations/phone-executor/scripts/phone.py',
+    'integrations/phone-executor/scripts/rsa_auth.py',
+    'services/phone-relay/requirements.lock',
+)
+
 
 class Console:
     def __init__(self,relay,config):
@@ -130,6 +141,7 @@ class Console:
                 path=await self.call(self.store.artifact,user,request.path_params["artifact"])
                 return Response(await asyncio.to_thread(path.read_bytes),media_type="image/png",headers={"Cache-Control":"private, no-store"})
             if action=="skill":return Response(await asyncio.to_thread(self.skill_zip),media_type="application/zip",headers={"Content-Disposition":"attachment; filename=phone-executor-skill.zip","Cache-Control":"private, no-store"})
+            if action=='codex_bot':return Response(await asyncio.to_thread(self.codex_bot_zip),media_type='application/zip',headers={'Content-Disposition':'attachment; filename=monica-codex-bot.zip','Cache-Control':'private, no-store'})
             fail(404,"not_found","Console route not found")
         except RelayError as error:
             return JSONResponse({"error":{"code":error.code,"message":error.message,"retryable":False}},status_code=error.status,headers={"Cache-Control":"no-store"})
@@ -152,10 +164,24 @@ class Console:
                 if allowed:archive.writestr("phone-executor/"+relative.as_posix(),path.read_bytes())
         return output.getvalue()
 
+    def codex_bot_zip(self):
+        root=Path(self.config.get('codex_bot_source_root',Path(__file__).resolve().parents[3])).resolve()
+        output=io.BytesIO();total=0
+        with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as archive:
+            for name in CODEX_BOT_FILES:
+                relative=Path(name);path=root/relative
+                if any(root.joinpath(*relative.parts[:index]).is_symlink() for index in range(1,len(relative.parts)+1)) or not path.is_file():
+                    fail(404,'not_found','Codex Bot download unavailable')
+                size=path.stat().st_size;total+=size
+                if size>2097152 or total>8388608:fail(503,'codex_bot_unavailable','Codex Bot package exceeds its bound')
+                archive.writestr('monica-codex-bot/'+name,path.read_bytes())
+        return output.getvalue()
+
     def routes(self):
         specs=[("/","index",["GET"]),("/static/{asset}","static",["GET"]),("/download/android","android",["GET"]),("/download/android/metadata","android_metadata",["GET"])]
         specs.extend([('/api/console/devices/{device}/remote-sessions','remote_start',['POST']),('/api/console/remote-sessions/{remote}','remote_status',['GET']),('/api/console/remote-sessions/{remote}','remote_close',['DELETE']),('/api/console/remote-sessions/{remote}/frame','remote_frame',['GET']),('/api/console/remote-sessions/{remote}/renew','remote_renew',['POST']),('/api/console/remote-sessions/{remote}/input','remote_input',['POST'])])
         specs.append(('/api/console/agents/{identity}/policy','agent_policy',['PUT']))
+        specs.append(('/api/console/codex-bot.zip','codex_bot',['GET']))
         specs.extend([('/api/console/managed-agents','managed_agents',['GET']),('/api/console/managed-agents','managed_create',['POST']),('/api/console/managed-agents/{agent}','managed_update',['PUT']),('/api/console/managed-agents/{agent}/enabled','managed_enabled',['POST']),('/api/console/agent-runs','agent_runs',['GET'])])
         for path,name,methods in [("bootstrap","bootstrap",["GET"]),("setup","setup",["POST"]),("login","login",["POST"]),("session","session",["GET"]),("logout","logout",["POST"]),("password","password",["POST"]),("devices","devices",["GET"]),("device-invitations","device_invite",["POST"]),("agent-invitations","agent_invite",["POST"]),("agents","agents",["GET"]),("identities/{identity}/revoke","revoke",["POST"]),("devices/{device}/pause","pause",["POST"]),("devices/{device}/capture","capture",["POST"]),("commands/{command}","command",["GET"]),("logs","logs",["GET"]),("artifacts/{artifact}","artifact",["GET"]),("skill.zip","skill",["GET"])]:
             specs.append(("/api/console/"+path,name,methods))

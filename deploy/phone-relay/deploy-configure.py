@@ -84,7 +84,7 @@ def configure(root, inputs):
               'model_trusted_private_hosts': ['monica-codex-bot'],
               'console_cookie_secure': value['public_scheme'] == 'https',
               'consumer_apk_path': '/var/lib/monica/downloads/monica.apk',
-              'consumer_apk_version': '0.8.0',
+              'consumer_apk_version': '0.8.1',
               'skill_package_dir': '/app/integrations/phone-executor'}
     write_private(private / 'config.json', json.dumps(config), owner=True)
     write_private(private / 'input.json', json.dumps(value))

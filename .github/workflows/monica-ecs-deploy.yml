@@ -11,6 +11,11 @@ on:
       - services/phone-relay/requirements.lock
       - contracts/phone-executor/v1/**
       - integrations/phone-executor/**
+      - services/codex-bot/relay_bot.py
+      - services/codex-bot/monica_codex_bot.py
+      - services/codex-bot/README.md
+      - services/visual-agent/monica_visual/__init__.py
+      - services/visual-agent/monica_visual/codex_backend.py
   workflow_dispatch:
     inputs:
       operation:

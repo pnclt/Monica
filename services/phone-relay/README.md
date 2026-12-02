@@ -128,11 +128,36 @@ Invitations and `PUT /api/console/agents/{identity}/policy` accept
 Authorized is a permission state, not proof that an external process is running.
 General scheduling and long-term memory still belong to that Agent's runtime.
 
-The [Codex Bot bridge](../codex-bot/README.md) is a separately deployed official
-Codex CLI runtime, not the current desktop chat. A real model request has been
-checked on the local bridge using synthetic input. The cloud bridge still needs
-its own deployment, CLI login and health verification; desktop credentials are
-not silently copied to ECS.
+Codex Bot supports two transports. New console configurations recommend
+`transport:'relay'` with `bot_identity_id`, selecting an existing non-managed,
+non-revoked RSA Agent. Its current grant must cover the target phone, selected
+packages, `events.read`, and `screen.read` if screenshots are used. The runtime
+actively connects to ECS to claim signed model jobs, so no inbound public port
+or model endpoint/API key is needed on the computer. Saving relay mode explicitly
+clears any previous model secret. The server remains responsible for validating
+the current grant on each request; selection does not create broader rights.
+
+The authenticated console download `GET /api/console/codex-bot.zip` supplies the
+standalone active-claim runtime with allowlisted source files, pinned dependencies
+and instructions, retaining the required directory layout. It is linked beside
+the recommended mode and in the package area. Users can extract it without a
+repository clone. The package contains no account state, keys or CLI login;
+install and log in to the official Codex CLI in that runtime before starting it.
+No inbound public port or transfer of existing login credentials is required.
+
+The managed Agent's `bot_status:{online,last_seen_at_ms}` reports recent polling,
+not CLI login or model success. The list also provides scoped `bots` metadata.
+An authorized Bot may be offline; a computer-hosted Bot requires that computer
+online. It may later move to a cloud runtime with its own independent CLI login,
+without copying desktop OAuth credentials to ECS.
+
+`transport:'http'` retains the separately deployed
+[OpenAI-compatible bridge](../codex-bot/README.md) with endpoint/key configuration;
+older Codex configurations without a transport remain HTTP. Both modes use an
+official Codex CLI runtime separate from the current desktop chat. A real model
+request has been checked on the local HTTP bridge using synthetic input. The new
+active-claim transport and its cloud notification loop still require acceptance;
+do not treat that earlier bridge result as end-to-end verification.
 
 ## Browser live control
 

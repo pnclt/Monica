@@ -34,6 +34,15 @@ class ManagedAgents:
 
     def migrate(self):
         with self.db.connect() as c:c.execute(Path(__file__).with_name("managed_agents.sql").read_text())
+        self.model_jobs().migrate()
+
+    def model_jobs(self):
+        from .model_jobs import ModelJobs
+        return getattr(self.relay,'model_jobs',None) or ModelJobs(self.relay,self.config)
+
+    def _bot_policy(self,c,row):
+        if row['model'].get('transport')=='relay' and row['model'].get('bot_identity_id'):
+            self.model_jobs().validate_bot(c,row['model']['bot_identity_id'],row['account_id'],row['device_id'],row['packages'],'screen.read' in row['capabilities'])
 
     def _encrypt(self,identity,value):
         nonce=secrets.token_bytes(12)
@@ -54,15 +63,19 @@ class ManagedAgents:
         return {key:row[key] for key in ("agent_id","identity_id","name","role_prompt","device_id","packages","capabilities","allow_reply","trigger","enabled","enabled_at_ms","created_at_ms","updated_at_ms")} | {
             "model":{**row["model"],"api_key_configured":bool(row.get("model_secret"))},"model_configured":self._model_ready(row),
             "worker_state":"running" if self.task and not self.task.done() and self.leader else "standby" if self.task and not self.task.done() else "stopped",
-            "last_run":row.get("last_run"),"last_error":(row.get("last_run") or {}).get("reason_code") if (row.get("last_run") or {}).get("state") in {"failed","unknown"} else None}
+            "last_run":row.get("last_run"),"last_error":(row.get("last_run") or {}).get("reason_code") if (row.get("last_run") or {}).get("state") in {"failed","unknown"} else None,'bot_status':row.get('bot_status')}
 
     def list(self,user):
         with self.db.connect() as c:
             rows=many(c,"SELECT * FROM managed_agents WHERE account_id=%s ORDER BY created_at_ms DESC",(user["account_id"],))
             for row in rows:
                 row["last_run"]=one(c,"SELECT run_id,state,reason_code,started_at_ms,finished_at_ms,elapsed_ms,feedback FROM managed_agent_runs WHERE agent_id=%s ORDER BY started_at_ms DESC LIMIT 1",(row["agent_id"],))
+                if row['model'].get('transport')=='relay':
+                    heartbeat=one(c,'SELECT last_seen_at_ms FROM relay_bot_heartbeats WHERE identity_id=%s',(row['model'].get('bot_identity_id',''),))
+                    at=heartbeat['last_seen_at_ms'] if heartbeat else None
+                    row['bot_status']={'online':bool(at and at>now_ms()-15000),'last_seen_at_ms':at}
             activity=many(c,"SELECT e.device_id,e.raw->>'package' AS package,max(e.received_at_ms) AS last_notification_at_ms,count(*) AS count FROM device_events e JOIN devices d USING(device_id) WHERE d.account_id=%s AND e.raw->>'event'='notification_posted' AND (e.raw->>'package')=ANY(d.allowed_packages) GROUP BY e.device_id,e.raw->>'package'",(user["account_id"],))
-            return {"agents":[self._public(row) for row in rows],"worker":{"running":bool(self.task and not self.task.done()),"leader":self.leader is not None,"last_heartbeat_ms":self.last_heartbeat or None,"last_error_code":self.last_error},"notification_activity":activity}
+            return {"agents":[self._public(row) for row in rows],"worker":{"running":bool(self.task and not self.task.done()),"leader":self.leader is not None,"last_heartbeat_ms":self.last_heartbeat or None,"last_error_code":self.last_error},"notification_activity":activity,'bots':self.model_jobs().profiles(c,user['account_id'])}
 
     def save(self,user,body,agent_id=None):
         from .agent_worker import validate_model
@@ -88,6 +101,7 @@ class ManagedAgents:
             d=one(c,"SELECT * FROM devices WHERE device_id=%s AND account_id=%s FOR UPDATE",(body["device_id"],user["account_id"]))
             if not d:fail(404,"not_found","Phone not found")
             if not set(body["packages"])<=set(d["allowed_packages"]) or not set(caps)<=set(d["capabilities"]):fail(403,"forbidden","Agent permissions exceed the phone policy")
+            self._bot_policy(c,{'model':model,'account_id':user['account_id'],'device_id':d['device_id'],'packages':body['packages'],'capabilities':caps})
             if agent_id:
                 row=one(c,"SELECT * FROM managed_agents WHERE agent_id=%s AND account_id=%s FOR UPDATE",(agent_id,user["account_id"]))
                 if not row:fail(404,"not_found","Managed Agent not found")
@@ -105,12 +119,12 @@ class ManagedAgents:
                 c.execute("INSERT INTO product_identities(identity_id,account_id,role,name,public_key,key_fingerprint,install_id,principal_id,created_at_ms) VALUES(%s,%s,'agent',%s,%s,%s,%s,%s,%s)",(identity,user["account_id"],body["name"].strip(),pem(key.public_key()),fingerprint(key.public_key()),str(uuid.uuid4()),principal,now_ms()))
                 row={"model_secret":None}
             api_key=body["model"].get("api_key","")
-            if api_key is None:secret=None
+            if model.get('transport')=='relay' or api_key is None:secret=None
             elif api_key=="":secret=row.get("model_secret")
             else:
                 if not isinstance(api_key,str) or len(api_key)>4096 or any(char in api_key for char in "\r\n"):fail(422,"invalid_request","Invalid model credential")
                 secret=self._encrypt(agent_id,api_key)
-            now=now_ms();packages=sorted(set(body["packages"]));caps=sorted(set(caps))
+            now=max(now_ms(),row.get('updated_at_ms',0)+1);packages=sorted(set(body["packages"]));caps=sorted(set(caps))
             if agent_id and "created_at_ms" in row:
                 c.execute("UPDATE managed_agents SET name=%s,role_prompt=%s,device_id=%s,packages=%s,capabilities=%s,allow_reply=%s,trigger=%s,model=%s,model_secret=%s,enabled=false,updated_at_ms=%s WHERE agent_id=%s",(body["name"].strip(),body["role_prompt"],d["device_id"],packages,caps,body["allow_reply"],Jsonb(trigger),Jsonb(model),secret,now,agent_id))
             else:
@@ -121,10 +135,11 @@ class ManagedAgents:
             return self._public(one(c,"SELECT * FROM managed_agents WHERE agent_id=%s",(agent_id,)))
 
     def _disable(self,c,row):
-        c.execute("UPDATE managed_agents SET enabled=false,updated_at_ms=%s WHERE agent_id=%s",(now_ms(),row["agent_id"]))
+        c.execute("UPDATE managed_agents SET enabled=false,updated_at_ms=%s WHERE agent_id=%s",(max(now_ms(),row['updated_at_ms']+1),row["agent_id"]))
         c.execute("UPDATE grants SET revoked=true WHERE principal_id=%s",(row["principal_id"],))
         for lease in many(c,"SELECT * FROM leases WHERE principal_id=%s AND closed=false FOR UPDATE",(row["principal_id"],)):
             self.db._close_lease(c,lease,"Managed Agent stopped or edited")
+        c.execute("UPDATE relay_model_jobs SET status='cancelled',messages=NULL,action=NULL WHERE agent_id=%s AND status IN ('queued','claimed')",(row['agent_id'],))
 
     def set_enabled(self,user,agent_id,enabled):
         if type(enabled) is not bool:fail(422,"invalid_request","Enabled must be a boolean")
@@ -139,13 +154,14 @@ class ManagedAgents:
             if not enabled:self._disable(c,row)
             elif not row["enabled"]:
                 if not self._model_ready(row):fail(422,"model_not_configured","Configure a real model endpoint/model/credential before enabling")
-                self._secret(row)  # fail closed if persisted credentials cannot be decrypted
+                if row['model'].get('transport')!='relay':self._secret(row)  # fail closed if persisted credentials cannot be decrypted
+                self._bot_policy(c,row)
                 d=one(c,"SELECT * FROM devices WHERE device_id=%s",(row["device_id"],))
                 if not set(row["packages"])<=set(d["allowed_packages"]) or not set(row["capabilities"])<=set(d["capabilities"]):fail(403,"forbidden","Phone policy changed")
                 if "ui.control" in row["capabilities"] and one(c,"SELECT 1 FROM managed_agents WHERE device_id=%s AND enabled=true AND agent_id<>%s AND 'ui.control'=ANY(capabilities)",(row["device_id"],agent_id)):fail(409,"device_agent_conflict","Only one enabled controlling Agent can own a phone; read-only roles may share it")
                 cursor=one(c,"SELECT COALESCE(max(cursor_id),0) AS n FROM device_events WHERE device_id=%s",(row["device_id"],))["n"]
                 c.execute("UPDATE grants SET revoked=false WHERE principal_id=%s AND device_id=%s",(row["principal_id"],row["device_id"]))
-                c.execute("UPDATE managed_agents SET enabled=true,enabled_at_ms=%s,cursor_id=%s,updated_at_ms=%s WHERE agent_id=%s",(now_ms(),cursor,now_ms(),agent_id))
+                c.execute("UPDATE managed_agents SET enabled=true,enabled_at_ms=%s,cursor_id=%s,updated_at_ms=%s WHERE agent_id=%s",(now_ms(),cursor,max(now_ms(),row['updated_at_ms']+1),agent_id))
             return {"agent":self._public(one(c,"SELECT * FROM managed_agents WHERE agent_id=%s",(agent_id,)))}
 
     def runs(self,user,params):
@@ -155,7 +171,7 @@ class ManagedAgents:
         with self.db.connect() as c:
             rows=many(c,"SELECT r.*,a.name AS agent_name FROM managed_agent_runs r JOIN managed_agents a USING(agent_id) WHERE r.account_id=%s AND r.started_at_ms<%s AND (%s='' OR r.agent_id=%s) ORDER BY r.started_at_ms DESC,r.run_id DESC LIMIT %s",(user["account_id"],before,params.get("agent_id",""),params.get("agent_id",""),limit+1))
             more=len(rows)>limit;rows=rows[:limit]
-            keys=("run_id","agent_id","agent_name","device_id","event_id","state","reason_code","started_at_ms","finished_at_ms","stages","usage","elapsed_ms","feedback")
+            keys=("run_id","agent_id","agent_name","device_id","event_id","state","reason_code","started_at_ms","finished_at_ms","stages","usage","elapsed_ms","feedback","config_version","config_snapshot")
             return {"items":[{key:row[key] for key in keys} for row in rows],"next_cursor":str(rows[-1]["started_at_ms"]) if more else None}
 
     def stage(self,run_id,stage,**fields):
@@ -174,6 +190,7 @@ class ManagedAgents:
             device,grant=self.db._grant(c,actor,row["device_id"],"events.read")
             if not set(row["packages"])<=set(device["allowed_packages"])&set(grant["packages"]):fail(403,"forbidden","Managed application policy changed")
             if not set(row["capabilities"])<=set(device["capabilities"])&set(grant["capabilities"]):fail(403,"forbidden","Managed capability policy changed")
+            self._bot_policy(c,row)
             return row
 
     def claim(self,agent_id):
@@ -191,7 +208,12 @@ class ManagedAgents:
                 if not message:continue
                 if one(c,"SELECT 1 FROM managed_agent_sent WHERE agent_id=%s AND conversation_hash=%s AND text_hash=%s AND sent_at_ms>%s",(agent_id,sha(message["conversation"]),sha(message["text"]),now_ms()-300000)):continue
                 identity=str(uuid.uuid4())
-                inserted=one(c,"INSERT INTO managed_agent_runs(run_id,agent_id,account_id,device_id,event_id,event_cursor,message_hash,state,started_at_ms) VALUES(%s,%s,%s,%s,%s,%s,%s,'running',%s) ON CONFLICT(agent_id,message_hash) DO NOTHING RETURNING run_id",(identity,agent_id,row["account_id"],row["device_id"],event["event_id"],event["cursor_id"],message["message_hash"],now_ms()))
+                # Freeze only allowlisted public configuration while the Agent row
+                # is locked. Historical runs never reconstruct it from live policy.
+                snapshot={key:row[key] for key in ("name","role_prompt","device_id","packages","capabilities","allow_reply","trigger")}
+                snapshot["model"]={key:row["model"][key] for key in ("provider","base_url","model","api_style","allow_insecure_http","transport","bot_identity_id") if key in row["model"]}
+                snapshot["model"]["api_key_configured"]=bool(row.get("model_secret"))
+                inserted=one(c,"INSERT INTO managed_agent_runs(run_id,agent_id,account_id,device_id,event_id,event_cursor,message_hash,state,started_at_ms,config_version,config_snapshot) VALUES(%s,%s,%s,%s,%s,%s,%s,'running',%s,%s,%s) ON CONFLICT(agent_id,message_hash) DO NOTHING RETURNING run_id",(identity,agent_id,row["account_id"],row["device_id"],event["event_id"],event["cursor_id"],message["message_hash"],now_ms(),row["updated_at_ms"],Jsonb(snapshot)))
                 if inserted:return row,{**message,"event_id":event["event_id"]},identity
             return None
 
@@ -244,7 +266,9 @@ class ManagedAgents:
                             with contextlib.suppress(asyncio.CancelledError,Exception):task.result()
                             del self.jobs[device]
                     def pending():
-                        with self.db.connect() as c:return many(c,"SELECT a.agent_id,a.device_id FROM managed_agents a JOIN product_identities i USING(identity_id) WHERE a.enabled=true AND i.revoked=false ORDER BY a.updated_at_ms,a.agent_id")
+                        with self.db.connect() as c:
+                            self.model_jobs()._reap(c)
+                            return many(c,"SELECT a.agent_id,a.device_id FROM managed_agents a JOIN product_identities i USING(identity_id) WHERE a.enabled=true AND i.revoked=false ORDER BY a.updated_at_ms,a.agent_id")
                     rows=await asyncio.to_thread(pending);grouped={}
                     for row in rows:grouped.setdefault(row["device_id"],[]).append(row["agent_id"])
                     for device,agents in grouped.items():

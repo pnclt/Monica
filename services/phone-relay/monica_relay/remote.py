@@ -125,6 +125,11 @@ class RemoteScreens:
             await peer.send({'type':'lease_updated','protocol':'monica.executor.v1','lease':s.lease})
             if s.status=='permission_required':
                 caps=await self.relay.call(self.db.capabilities,s.actor,s.device)
+                if caps['permissions'].get('screen_stream') is not True:
+                    # The user must visit Monica/system consent, temporarily
+                    # leaving the target app. Do not restart a stream (and fail
+                    # its foreground guard) until that consent actually exists.
+                    return self.shape(s)
                 if caps['permissions'].get('screen_stream') is True:
                     if caps['permissions'].get('foreground_package')!=s.lease['target_package']:
                         opened=await self.command(s,'app.open',{'package':s.lease['target_package']})

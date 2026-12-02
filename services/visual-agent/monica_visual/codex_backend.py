@@ -109,6 +109,10 @@ class CodexBackend:
             raise BackendError("Cannot start Codex CLI", thread_id, uncertain=False) from error
         try:
             stdout, stderr = process.communicate(prompt.encode("utf8"), timeout=self.timeout)
+        except (KeyboardInterrupt, SystemExit):
+            process.kill()
+            process.communicate()
+            raise
         except subprocess.TimeoutExpired:
             process.kill()
             stdout, stderr = process.communicate()

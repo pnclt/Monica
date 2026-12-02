@@ -59,31 +59,29 @@ final class PhoneController {
     int sessionToken() { return generation; }
     void emit(String stage,JSONObject detail) { if(record!=null)record.event(stage,detail);if("action_dispatched".equals(stage)&&onDispatched!=null)onDispatched.run(); }
     String activePackage() {
+        String active=null;
         for(AccessibilityWindowInfo window:service.getWindows()) {
-            if(window.getType()!=AccessibilityWindowInfo.TYPE_APPLICATION||!window.isActive())continue;
+            if(window.getType()!=AccessibilityWindowInfo.TYPE_APPLICATION||(!window.isActive()&&!window.isFocused()))continue;
             AccessibilityNodeInfo root=window.getRoot();
-            if(root!=null) { try { if(root.getPackageName()!=null)return root.getPackageName().toString(); } finally { root.recycle(); } }
+            if(root!=null) { try { if(root.getPackageName()!=null) { String pkg=root.getPackageName().toString();if(window.isFocused())return pkg;active=pkg; } } finally { root.recycle(); } }
         }
+        if(active!=null)return active;
         AccessibilityNodeInfo root=service.getRootInActiveWindow();
         if(root!=null) { try { if(root.getPackageName()!=null)return root.getPackageName().toString(); } finally { root.recycle(); } }
         return "unknown";
     }
-    /** Fail closed for dialogs/shades/other app windows; only system bars and our target-bound IME may overlay. */
-    boolean streamWindowSafe(String target) {
-        if(!target.equals(activePackage()))return false;
+    /** Root/focus gaps are unknown; other apps, dialogs and overlays remain explicit blockers. */
+    StreamWindowPolicy.State streamWindowState(String target) {
         android.view.WindowManager wm=service.getSystemService(android.view.WindowManager.class);android.view.WindowMetrics metrics=wm.getMaximumWindowMetrics();android.graphics.Rect display=metrics.getBounds();
         android.graphics.Insets bars=metrics.getWindowInsets().getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()|android.view.WindowInsets.Type.navigationBars()|android.view.WindowInsets.Type.displayCutout());
-        boolean confirmed=false;
+        java.util.ArrayList<StreamWindowPolicy.Window> windows=new java.util.ArrayList<>();
         for(AccessibilityWindowInfo window:service.getWindows()) {
             android.graphics.Rect bounds=new android.graphics.Rect();window.getBoundsInScreen(bounds);if(bounds.isEmpty())continue;
-            int type=window.getType();AccessibilityNodeInfo root=window.getRoot();String pkg=null;try { if(root!=null&&root.getPackageName()!=null)pkg=root.getPackageName().toString(); }finally { if(root!=null)root.recycle(); }
-            if(type==AccessibilityWindowInfo.TYPE_APPLICATION) { if(!target.equals(pkg))return false;if(window.isActive()||window.isFocused())confirmed=true;continue; }
-            if(type==AccessibilityWindowInfo.TYPE_INPUT_METHOD&&service.getPackageName().equals(pkg)&&target.equals(AgentInputMethodService.editorPackage()))continue;
+            AccessibilityNodeInfo root=window.getRoot();String pkg=null;try { if(root!=null&&root.getPackageName()!=null)pkg=root.getPackageName().toString(); }finally { if(root!=null)root.recycle(); }
             boolean inBar=bounds.bottom<=display.top+bars.top||bounds.top>=display.bottom-bars.bottom||bounds.right<=display.left+bars.left||bounds.left>=display.right-bars.right;
-            if(type==AccessibilityWindowInfo.TYPE_SYSTEM&&inBar&&!window.isActive()&&!window.isFocused())continue;
-            return false;
+            windows.add(new StreamWindowPolicy.Window(window.getType(),pkg,window.isActive(),window.isFocused(),inBar));
         }
-        return confirmed;
+        return StreamWindowPolicy.assess(target,service.getPackageName(),AgentInputMethodService.streamBoundTo(target),windows);
     }
     private void guard() {
         if(NATIVE_OPERATIONS.busy())throw new IllegalStateException("原生手势尚未结算，禁止下一操作");

@@ -24,6 +24,10 @@ public final class AgentInputMethodService extends InputMethodService {
     static String editorPackage() {
         EditorInfo editor=instance==null?null:instance.getCurrentInputEditorInfo();return editor==null?"未激活":editor.packageName;
     }
+    static boolean streamBoundTo(String target) {
+        AgentInputMethodService current=instance;if(current==null||!current.isInputViewShown()||current.getCurrentInputConnection()==null)return false;
+        EditorInfo editor=current.getCurrentInputEditorInfo();return editor!=null&&target.equals(editor.packageName);
+    }
     private static String read(InputConnection connection) {
         ExtractedTextRequest request=new ExtractedTextRequest();request.hintMaxChars=8001;request.hintMaxLines=1000;
         ExtractedText extracted=connection.getExtractedText(request,0);

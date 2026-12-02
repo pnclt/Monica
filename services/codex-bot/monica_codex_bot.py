@@ -40,6 +40,7 @@ class BotBackend(CodexBackend):
 
     def command(self,thread_id,images):
         command=super().command(thread_id,images)
+        at=command.index('--');command[at:at]=['--ephemeral']
         if self.model!='codex':
             at=command.index('--');command[at:at]=['--model',self.model]
         return command

@@ -1,4 +1,4 @@
-# Monica 手机连接 App · 0.8.0
+# Monica 手机连接 App · 0.8.1
 
 手机端只负责通知采集、本地视觉与执行授权操作；任务规划、模型和调度由外部 Agent 负责。
 
@@ -20,7 +20,7 @@ python apps\mobile-agent\prepare_relay.py
 & apps\mobile-agent\build.ps1
 ```
 
-默认输出 `build/outputs/monica-mobile-agent-release.apk`，包名 `com.monica.agent`，versionCode 9 / versionName 0.8.0，不可调试。构建不安装、不卸载或清除手机数据。`-Debug`仅供开发，不用于消费者下载。
+默认输出 `build/outputs/monica-mobile-agent-release.apk`，包名 `com.monica.agent`，versionCode 10 / versionName 0.8.1，不可调试。构建不安装、不卸载或清除手机数据。`-Debug`仅供开发，不用于消费者下载。
 
 签名复用现已安装App的证书与私钥，`prepare_signing.ps1`将原签名身份导入私密 `build/private/product-signing.p12`，使用随机强密码和私密密码文件；证书DER指纹必须与原证书一致才继续。该目录被Git忽略；Windows设置仅当前用户访问。全新环境必须由所有者安全提供既有签名身份，不能通过生成新证书替代。产品消息签名密钥与APK签名完全独立。
 
@@ -178,3 +178,11 @@ Pixel 6 经 Wi-Fi 配对 ECS 后在线声明8项能力。独立原生记录 `83b
 ### 显式连接意图与升级恢复
 
 “连接服务”或初始化后明确启动会保存当前绑定的connection_enabled意图；“断开连接”、前台停止和解除绑定清除此意图。MY_PACKAGE_REPLACED与返回主界面只恢复意图为true且仍为同一有效V2绑定的Relay网络连接，不恢复Projection、不生成任务，也不启动模型。旧版没有记录此字段时默认false，第一次升级后需手动连接一次；随后更新可恢复原意图。设备主动停止连接后，不会因为回到首页再次连接。普通服务销毁不会改写用户意图，Android后台启动限制导致恢复延迟时可回首页继续。
+
+### 0.8.1 静止画面的真实帧采样
+
+ImageReader在静止页面可能不再推帧。active stream在守卫通过且真实生产者帧空闲650ms时，重新连接同一VirtualDisplay的全新ImageReader Surface，触发当前合成器输出；不重新创建VirtualDisplay/Projection，不轮询Accessibility截图，也不复用旧JPEG伪造时间。seq跨reader保持递增，capture epoch丢弃旧reader和旧编码回调。动态画面仍限8fps，静止采样目标约1–2fps，实际FPS/age以实机收到的帧测量，不能当成已达到设定FPS。
+
+时间戳来自Image.getTimestamp。FrameClock在System.nanoTime(MONOTONIC)与elapsedRealtimeNanos(BOOTTIME)中选择匹配的时基，不因深睡差把所有新帧判旧；后续严格递增，1500ms以上旧buffer拒绝，captured_at_ms为serverNow减真实生产者age。只记录不含图像/正文的MonicaScreen clock_source/image_age_ms诊断；5秒没有真实新帧则失败终止，而不是把缓存画面更新成“新鲜”。
+
+微信切页与本机 Monica 输入法：窗口快照同时接受目标应用的 active/focused 确认，只允许当前显示、持有目标应用 EditorInfo 和 InputConnection 的本机输入法覆盖。其他应用、其他输入法、非状态栏系统窗与无障碍 overlay 仍立即阻断。应用 root/focus 短暂未知时立即暂停发帧、使旧 epoch 失效，最多等待500ms；确认恢复后更换同一 VirtualDisplay 的 ImageReader Surface，仅发恢复后的真实新帧，持续未知则结束。Host检查覆盖正反窗口快照与500ms上限，微信搜索页仍需 Pixel 6 复验。

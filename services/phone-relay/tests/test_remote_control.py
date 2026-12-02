@@ -5,6 +5,7 @@ import json
 from unittest import mock
 import unittest
 import uuid
+from psycopg.types.json import Jsonb
 
 from test_product_v2 import ProductTests as Fixture
 from monica_relay.auth_v2 import TrustedCredential,OwnerCredential
@@ -108,6 +109,15 @@ class RemoteTests(unittest.TestCase):
             self.assertEqual(error.exception.code,'frame_unverified')
             self.assertEqual(phone.await_count,1)
             self.assertEqual(phone.await_args.args[1],'capture')
+
+    def test_waiting_for_consent_does_not_restart_stream_on_settings_page(self):
+        hub,s=self.screen();s.status='permission_required'
+        peer=mock.Mock(generation=s.generation,send=mock.AsyncMock());self.app.state.relay.peers[s.device]=peer
+        with self.db.connect() as c:c.execute('UPDATE devices SET permissions=%s WHERE device_id=%s',(Jsonb({'accessibility':True,'foreground_package':'com.monica.agent','screen_stream':False}),s.device))
+        with mock.patch.object(hub,'send_start',new_callable=mock.AsyncMock) as start, mock.patch.object(hub,'command',new_callable=mock.AsyncMock) as command:
+            value=asyncio.run(hub.renew(s));self.assertEqual(value['stream_status'],'permission_required')
+            start.assert_not_awaited();command.assert_not_awaited()
+        self.assertEqual(peer.send.await_args.args[0]['type'],'lease_updated')
 
 
 del Fixture

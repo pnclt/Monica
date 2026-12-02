@@ -11,9 +11,12 @@ CREATE TABLE IF NOT EXISTS managed_agent_runs(
  device_id text NOT NULL REFERENCES devices,event_id text NOT NULL,event_cursor bigint NOT NULL,message_hash text NOT NULL,
  state text NOT NULL,reason_code text,started_at_ms bigint NOT NULL,finished_at_ms bigint,
  stages jsonb NOT NULL DEFAULT '[]',usage jsonb NOT NULL DEFAULT '{}',elapsed_ms bigint,feedback jsonb,
+ config_version bigint,config_snapshot jsonb,
  UNIQUE(agent_id,message_hash));
 CREATE INDEX IF NOT EXISTS managed_agent_runs_owner ON managed_agent_runs(account_id,started_at_ms DESC);
 ALTER TABLE managed_agent_runs ADD COLUMN IF NOT EXISTS feedback jsonb;
+ALTER TABLE managed_agent_runs ADD COLUMN IF NOT EXISTS config_version bigint;
+ALTER TABLE managed_agent_runs ADD COLUMN IF NOT EXISTS config_snapshot jsonb;
 CREATE TABLE IF NOT EXISTS managed_agent_sent(
  agent_id text NOT NULL REFERENCES managed_agents,conversation_hash text NOT NULL,text_hash text NOT NULL,
  sent_at_ms bigint NOT NULL,run_id text NOT NULL REFERENCES managed_agent_runs,

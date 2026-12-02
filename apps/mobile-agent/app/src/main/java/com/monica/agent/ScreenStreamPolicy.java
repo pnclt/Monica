@@ -5,6 +5,20 @@ import java.nio.ByteBuffer;
 /** Strict stream scope, epoch tickets and geometry; contains no Android capture or UI action. */
 final class ScreenStreamPolicy {
     static final int MAX_JSON=900*1024;
+    static final long IDLE_REFRESH_MS=650,STALLED_MS=5000;
+    static boolean refreshDue(long now,long lastImage,long lastRefresh,long started,boolean encoding) { return !encoding&&now-Math.max(lastImage,started)>=IDLE_REFRESH_MS&&now-lastRefresh>=IDLE_REFRESH_MS; }
+    static boolean stalled(long now,long lastImage,long started) { return now-Math.max(lastImage,started)>=STALLED_MS; }
+    /** Image producers may use MONOTONIC or BOOTTIME. Select once, never re-anchor old frames to "now". */
+    static final class FrameClock {
+        private int clock;private long lastImage;
+        synchronized String source() { return clock==1?"monotonic":clock==2?"elapsed_realtime":"unselected"; }
+        synchronized long ageMs(long imageNs,long monotonicNs,long elapsedNs) {
+            if(imageNs<=0||imageNs<=lastImage)return -1;long mono=monotonicNs-imageNs,boot=elapsedNs-imageNs;
+            if(clock==0) { if(plausible(mono))clock=1;else if(plausible(boot))clock=2;else return -1; }
+            long age=clock==1?mono:boot;if(!plausible(age))return -1;lastImage=imageNs;return Math.max(0,age)/1000000L;
+        }
+        private static boolean plausible(long age) { return age>=-20000000L&&age<=1500000000L; }
+    }
     static final class Request {
         final String id,session,target;final long fence;volatile long expires;
         final int maxWidth,fps,quality;

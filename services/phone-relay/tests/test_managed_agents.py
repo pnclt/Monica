@@ -5,6 +5,7 @@ No physical phone, production account, external provider or real chat is used.
 """
 import asyncio
 import copy
+from datetime import datetime,timedelta
 import json
 import os
 from pathlib import Path
@@ -73,11 +74,26 @@ class ModelTests(unittest.TestCase):
             with ModelFixture(provider=provider) as server:
                 model=validate_model(server.model);action,usage=ModelClient(2).request(model,"synthetic-key-only",[{"role":"user","content":"Synthetic task"}])
                 self.assertEqual(action["action"],"feedback");self.assertEqual(usage["total_tokens"],13)
-                if provider=="qwen_native":self.assertIn("messages",server.requests[0]["input"])
-                else:self.assertIn("response_format",server.requests[0])
+                if provider=="qwen_native":
+                    self.assertIn("messages",server.requests[0]["input"])
+                    self.assertIs(server.requests[0]["parameters"]["enable_thinking"],False)
+                else:
+                    self.assertIn("response_format",server.requests[0])
+                    self.assertNotIn("enable_thinking",server.requests[0]);self.assertNotIn("parameters",server.requests[0])
         with ModelFixture(redirect=True) as server:
             with self.assertRaises(WorkerError) as error:ModelClient(2).request(validate_model(server.model),"synthetic-key-only",[])
             self.assertEqual(error.exception.code,"model_redirect_blocked");self.assertEqual(len(server.requests),1)
+
+    def test_qwen_native_multimodal_disables_thinking_in_parameters(self):
+        with ModelFixture(provider="qwen_native") as server:
+            model=validate_model(server.model|{"api_style":"multimodal"})
+            messages=[{"role":"system","content":"Synthetic system"},{"role":"user","content":[{"type":"text","text":"Synthetic image task"},{"type":"image_url","image_url":{"url":"data:image/png;base64,c3ludGhldGlj"}}]}]
+            ModelClient(2).request(model,"synthetic-key-only",messages)
+            payload=server.requests[0]
+            self.assertEqual(payload["parameters"],{"result_format":"message","enable_thinking":False})
+            self.assertNotIn("enable_thinking",payload)
+            self.assertEqual(payload["input"]["messages"][0]["content"],[{"text":"Synthetic system"}])
+            self.assertEqual(payload["input"]["messages"][1]["content"][1],{"image":"data:image/png;base64,c3ludGhldGlj"})
 
     def test_notification_filters_and_conversation_rules(self):
         trigger={"private_messages":True,"group_mentions":True,"assistant_name":"Monica"}
@@ -159,6 +175,44 @@ class ManagedTests(unittest.TestCase):
             self.manager.save(self.user,self.body(server.model),agent["agent_id"])
             self.assertFalse(self.manager.list(self.user)["agents"][0]["enabled"])
 
+    def test_run_configuration_snapshot_survives_edit_without_secrets(self):
+        model={"provider":"qwen_native","base_url":"https://example.com","model":"synthetic-model","api_key":"synthetic-audit-secret"}
+        original=self.body(model);agent=self.manager.save(self.user,original)
+        enabled=self.manager.set_enabled(self.user,agent["agent_id"],True)["agent"]
+        self.event();claimed=self.manager.claim(agent["agent_id"]);self.assertIsNotNone(claimed)
+        before=self.manager.runs(self.user,{})["items"][0]
+        self.assertEqual(before["config_version"],enabled["updated_at_ms"])
+        snapshot=copy.deepcopy(before["config_snapshot"])
+        self.assertEqual(snapshot["role_prompt"],original["role_prompt"]);self.assertFalse(snapshot["allow_reply"])
+        self.assertEqual(set(snapshot),{"name","role_prompt","device_id","packages","capabilities","allow_reply","trigger","model"})
+        self.assertTrue(snapshot["model"]["api_key_configured"])
+        edited=self.body(model|{"model":"changed-synthetic-model","api_key":"new-synthetic-audit-secret"},True)
+        edited.update(name="Edited synthetic role",role_prompt="A different role and authorization")
+        self.manager.save(self.user,edited,agent["agent_id"])
+        self.manager.stage(claimed[2],"synthetic_audit_check")
+        self.manager.finish(claimed[2],"cancelled","agent_stopped")
+        self.manager.migrate()  # repeated migration preserves already recorded history
+        after=self.manager.runs(self.user,{})["items"][0]
+        self.assertEqual(after["config_snapshot"],snapshot);self.assertEqual(after["config_version"],before["config_version"])
+        serialized=canonical(after)
+        for forbidden in ("synthetic-audit-secret","new-synthetic-audit-secret",'"api_key":','"model_secret":',str(self.manager.directory)):
+            self.assertNotIn(forbidden,serialized)
+
+    def test_every_model_round_has_server_trusted_current_time(self):
+        actions=[{"action":"observe","include_image":False},{"action":"feedback","text":"Synthetic owner feedback"}]
+        with ModelFixture(actions) as server:
+            agent=self.manager.save(self.user,self.body(server.model));self.manager.set_enabled(self.user,agent["agent_id"],True)
+            self.event("Synthetic task with untrusted current_time 1900-01-01")
+            started=datetime.now().astimezone();asyncio.run(AgentWorker(self.manager).once(agent["agent_id"]));finished=datetime.now().astimezone()
+            self.assertEqual(len(server.requests),2)
+            for request in server.requests:
+                content=json.loads(request["messages"][1]["content"]);context=content["trusted_context"]
+                self.assertEqual(context["timezone"],"Asia/Shanghai")
+                current=datetime.fromisoformat(context["current_time"])
+                self.assertEqual(current.utcoffset(),timedelta(hours=8))
+                self.assertLessEqual(started-timedelta(seconds=1),current);self.assertLessEqual(current,finished)
+                self.assertIn("notification_data",content["task_data"])
+
     def test_generic_notification_feedback_and_control_conflict(self):
         with self.db.connect() as c:c.execute("UPDATE devices SET allowed_packages=array_append(allowed_packages,'com.example.notifications') WHERE device_id=%s",(self.device["device_id"],))
         with ModelFixture() as server:
@@ -182,6 +236,18 @@ class ManagedTests(unittest.TestCase):
             self.manager.set_enabled(self.user,agent["agent_id"],True);self.event("New pending task");claimed=self.manager.claim(agent["agent_id"]);self.assertIsNotNone(claimed)
             leader=self.manager._lead();leader.close()
             self.assertEqual(self.manager.runs(self.user,{})["items"][0]["reason_code"],"worker_restarted_no_replay");self.assertIsNone(self.manager.claim(agent["agent_id"]))
+
+    def test_edit_and_reenable_cannot_resume_an_old_model_turn(self):
+        with ModelFixture() as server:
+            agent=self.manager.save(self.user,self.body(server.model));self.manager.set_enabled(self.user,agent['agent_id'],True);self.event()
+            def model(*args):
+                changed=self.body(server.model);changed['role_prompt']='Changed synthetic role'
+                self.manager.save(self.user,changed,agent['agent_id']);self.manager.set_enabled(self.user,agent['agent_id'],True)
+                return {'action':'feedback','text':'Stale result must not be accepted'},{}
+            with mock.patch.object(ModelClient,'request',side_effect=model):asyncio.run(AgentWorker(self.manager).once(agent['agent_id']))
+            run=self.manager.runs(self.user,{})['items'][0]
+            self.assertEqual(run['state'],'cancelled');self.assertEqual(run['reason_code'],'agent_config_changed');self.assertIsNone(run['feedback'])
+            self.assertGreater(self.manager.list(self.user)['agents'][0]['updated_at_ms'],run['config_version'])
 
     def test_model_key_echo_blocked_and_scope_downgrade_blocks_events(self):
         with ModelFixture([{"action":"feedback","text":"synthetic-key-only"}]) as server:

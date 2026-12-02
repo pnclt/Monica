@@ -52,7 +52,9 @@ if [[ $operation == deploy ]]; then
         services/phone-relay/monica_relay services/phone-relay/requirements.lock \
         contracts/phone-executor/v1 deploy/phone-relay \
         integrations/phone-executor/SKILL.md integrations/phone-executor/requirements.lock \
-        integrations/phone-executor/scripts integrations/phone-executor/references | tar -xf - -C "$context"
+        integrations/phone-executor/scripts integrations/phone-executor/references \
+        services/codex-bot/relay_bot.py services/codex-bot/monica_codex_bot.py services/codex-bot/README.md \
+        services/visual-agent/monica_visual/__init__.py services/visual-agent/monica_visual/codex_backend.py | tar -xf - -C "$context"
     printf '%s\n' 'Preparing Docker images on the Actions runner; ECS will not pull or build'
     docker pull python:3.12-slim-bookworm
     docker pull postgres:17-bookworm
@@ -68,6 +70,12 @@ import monica_relay.app
 from monica_relay.core import COMMAND_SCHEMA
 assert COMMAND_SCHEMA
 assert pathlib.Path(monica_relay.db.__file__).with_name("schema.sql").read_text()
+from monica_relay.console import Console,CODEX_BOT_FILES
+import io,zipfile
+for name in CODEX_BOT_FILES:
+    assert pathlib.Path("/app",name).is_file()
+console=object.__new__(Console);console.config={}
+assert len(zipfile.ZipFile(io.BytesIO(console.codex_bot_zip())).namelist())==8
 print("Non-root image module/contract/SQL preflight passed")'
     python3 - "$private/runner-images.json" "$GITHUB_SHA" <<'PY'
 import json,subprocess,sys

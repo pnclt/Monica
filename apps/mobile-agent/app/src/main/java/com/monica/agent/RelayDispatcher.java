@@ -46,7 +46,7 @@ final class RelayDispatcher {
             if(!request.target.equals(lease.getString("target_package"))||!bridge.config.permits(request.target)||!contains(identityAllowed(),request.target)||!contains(lease.getJSONArray("allowed_packages"),request.target)||!contains(lease.getJSONArray("capabilities"),"screen.read")||!contains(bridge.identityCapabilities,"screen.read"))return "forbidden";
             AgentAccessibilityService current=AgentAccessibilityService.instance;if(current==null||current!=service||current.controller==null||!ServiceAccess.enabled(bridge)||current.controller.sessionToken()!=controllerToken||!current.controller.isArmed())return "permission_required";
             if(bridge.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()||!bridge.getSystemService(android.os.PowerManager.class).isInteractive())return "screen_locked";
-            if(!current.controller.streamWindowSafe(request.target))return "wrong_foreground";
+            StreamWindowPolicy.State window=current.controller.streamWindowState(request.target);if(window==StreamWindowPolicy.State.BLOCKED)return "wrong_foreground";if(window!=StreamWindowPolicy.State.SAFE)return "foreground_pending";
             return null;
         }catch(Exception e) { return "permission_required"; }
     }

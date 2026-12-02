@@ -1,6 +1,31 @@
 # Monica Codex Bot
 
-这是运行官方 Codex CLI 的独立对话桥。它不是当前 Codex 桌面聊天，也不会自行读手机：托管 Agent 负责通知、上下文与有权限的手机动作，桥只接收完整上下文并返回 JSON 决策。
+这是运行官方 Codex CLI 的独立模型进程。托管 Agent 负责通知、上下文与有权限的手机动作，Bot 接收完整上下文并返回 JSON 决策。它需要所在机器的官方 CLI 登录，不继承当前桌面聊天。
+
+推荐使用主动接入：Bot 向 ECS 领取任务，无需电脑公网地址或开放入站端口。工作台的“下载 Codex Bot”提供独立运行所需代码，解压后在包的顶层执行下面的命令，无需克隆仓库。
+
+1. 安装 Python 3.12+ 和官方 Codex CLI，执行 `codex login`，用 `codex login status` 确认登录。
+2. 安装依赖：`python -m pip install -r services/phone-relay/requirements.lock`。建议使用独立 Python 虚拟环境。
+3. 在工作台“Agent 接入”创建外部 Agent，限定手机、App 和权限，下载邀请文件。在这台运行 Bot 的机器初始化 RSA 身份：
+
+```sh
+python integrations/phone-executor/scripts/phone.py --state-dir /private/monica-agent --direct init --invitation-file /private/invitation.json --allow-insecure-http
+```
+
+已有同等授权的 Agent 身份可以直接复用其 `state-dir`，无需重新授权。HTTP 是当前明确选择的部署方式；RSA 校验身份与消息完整性，通知、截图、回复及网页传输仍为明文。HTTPS 部署不加 `--allow-insecure-http`。
+
+```sh
+python services/codex-bot/relay_bot.py --state-dir /private/monica-agent --codex /absolute/path/to/codex --direct
+```
+
+4. 在工作台创建托管 Agent，设定角色、Pixel 6、微信和所需权限；模型选 Codex Bot → 主动接入，选择上述外部 Agent，模型名 `codex`。开启实际微信回复时，还需截图、操作权限和“允许发送微信回复”。保存后单独启用。启用从此刻的新通知开始，历史通知不会补发。
+5. 手机保持联网、解锁和相应系统权限。从其他微信账号发送新私聊或群内 `@Monica`；在“执行记录”查看通知、模型、操作和反馈阶段。网页实时接管与托管 Agent 互斥，测试自动回复前退出接管。
+
+`ready` 表示本机 CLI 登录检查与 RSA 身份查询成功；控制台“在线”仅代表 Bot 最近有轮询，不能代替一次模型成功记录。模型调用中断或手机动作结果未知时停止，不自动重新发送。Bot 本机的 `bot-runtime/pending.json` 只用于同一任务结果的确认恢复，须和 RSA 身份目录一起保护。Ctrl+C 停止进程；工作台停用 Agent 可停止接收新任务并取消当前模型任务。
+
+当前电脑关机后 Bot 会离线；手机与 ECS 仍可保持连接。要长期运行，需在常在线主机独立安装、登录 CLI 并运行同一连接器。不复制桌面 OAuth 登录目录到 ECS，也不把当前聊天描述成常驻服务。
+
+以下为可选的私网 HTTP 桥方式；主动接入不需要桥密钥或 URL。
 
 先在运行桥的机器安装并登录官方 Codex CLI，确认 `codex login status` 成功。使用安装了 `services/phone-relay/requirements.lock` 的 Python 3.12 环境，私密配置文件示例：
 
@@ -28,7 +53,7 @@ python services/codex-bot/monica_codex_bot.py --config /private/bot.json --host 
 软件回归：
 
 ```sh
-python -m unittest discover -s services/codex-bot -p test_codex_bot.py
+python -m unittest discover -s services/codex-bot -p "test_*.py"
 ```
 
-官方运行方式参考 [Codex 非交互模式](https://learn.chatgpt.com/docs/non-interactive-mode) 和 [CLI 登录](https://learn.chatgpt.com/docs/auth?surface=cli)。本机真实桥已使用既有登录做过合成 JSON 决策验证；此结果不能代替 ECS 独立登录或微信自动回复验收。
+本机真实主动接入已完成合成通知 → 本地中转队列 → 官方 CLI → 签名结果 → 反馈闭环，单次模型耗时约 8.7 秒（仅单样本，不代表微信总耗时）。此结果不能代替真实微信自动回复验收。

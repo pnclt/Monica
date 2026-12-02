@@ -10,6 +10,9 @@ COPY services/phone-relay/requirements.lock /tmp/requirements.lock
 RUN python3 -m venv /venv && /venv/bin/python -m pip install --no-cache-dir -r /tmp/requirements.lock \
     && rm /tmp/requirements.lock && useradd --create-home --uid 10002 bot
 COPY services/codex-bot/monica_codex_bot.py /app/services/codex-bot/monica_codex_bot.py
+COPY services/codex-bot/relay_bot.py /app/services/codex-bot/relay_bot.py
+COPY integrations/phone-executor/scripts/phone.py /app/integrations/phone-executor/scripts/phone.py
+COPY integrations/phone-executor/scripts/rsa_auth.py /app/integrations/phone-executor/scripts/rsa_auth.py
 COPY services/visual-agent/monica_visual/__init__.py /app/services/visual-agent/monica_visual/__init__.py
 COPY services/visual-agent/monica_visual/codex_backend.py /app/services/visual-agent/monica_visual/codex_backend.py
 ENV CODEX_HOME=/home/bot/.codex

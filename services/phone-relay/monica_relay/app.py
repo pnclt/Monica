@@ -62,6 +62,7 @@ class Relay:
         self.product=product
         self.remote=None
         self.managed=None
+        self.model_jobs=None
 
     def credential(self,request):
         if self.product:
@@ -137,6 +138,18 @@ class Relay:
     async def agent_profile(self,request):
         if not self.product:fail(404,'not_found','Product profile unavailable')
         return JSONResponse(await self.call(self.product.profile,self.credential(request)))
+
+    async def bot_next(self,request):
+        if not self.model_jobs:fail(404,'not_found','Product Bot interface unavailable')
+        return JSONResponse(await self.call(self.model_jobs.next,self.credential(request),strict_json(await body(request))))
+
+    async def bot_result(self,request):
+        if not self.model_jobs:fail(404,'not_found','Product Bot interface unavailable')
+        return JSONResponse(await self.call(self.model_jobs.result,self.credential(request),request.path_params['job'],strict_json(await body(request))))
+
+    async def bot_status(self,request):
+        if not self.model_jobs:fail(404,'not_found','Product Bot interface unavailable')
+        return JSONResponse(await self.call(self.model_jobs.status,self.credential(request)))
 
     async def acquire(self, request):
         return JSONResponse(await self.call(self.db.acquire, self.credential(request), request.path_params["device"], strict_json(await body(request))), status_code=201)
@@ -326,6 +339,8 @@ def create_app(database_url, artifacts_dir, *, enforce_tls=True, product_config=
     if product:
         from .remote import RemoteScreens
         relay.remote=RemoteScreens(relay)
+        from .model_jobs import ModelJobs
+        relay.model_jobs=ModelJobs(relay,product_config)
         from .managed_agents import ManagedAgents
         relay.managed=ManagedAgents(relay,product_config)
     specs = [
@@ -335,6 +350,9 @@ def create_app(database_url, artifacts_dir, *, enforce_tls=True, product_config=
         ("/v1/device/artifacts", "upload", ["POST"]),
         ("/v1/devices", "devices", ["GET"]),
         ("/v2/agent/profile", "agent_profile", ["GET"]),
+        ('/v2/agent/bot/next','bot_next',['POST']),
+        ('/v2/agent/bot/status','bot_status',['GET']),
+        ('/v2/agent/bot/jobs/{job}/result','bot_result',['POST']),
         ("/v1/devices/{device}/capabilities", "capabilities", ["GET"]),
         ("/v1/devices/{device}/leases", "acquire", ["POST"]),
         ("/v1/devices/{device}/leases/{lease}/renew", "renew", ["POST"]),

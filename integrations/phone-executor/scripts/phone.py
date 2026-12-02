@@ -37,6 +37,7 @@ KNOWN_ERRORS = frozenset(('unauthenticated','forbidden','device_offline','lease_
     'invalid_token','rate_limited','http_error','command_conflict','invalid_cursor',
     'tls_required','storage_unavailable','internal_error','control_paused','replay',
     'signature_expired','invalid_signature','legacy_disabled'))
+KNOWN_ERRORS=KNOWN_ERRORS|frozenset(('model_job_cancelled','model_job_expired','model_result_conflict','model_context_too_large','agent_stopped'))
 UUID_RE = re.compile(r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$')
 ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$')
 PACKAGE_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$')
@@ -235,7 +236,8 @@ class Client:
         return '/v1/devices/'+urllib.parse.quote(self.device,safe='')+suffix
 
     def request(self, method, path, payload=None, binary=False, command_id=None, timeout=None):
-        if method not in ('GET','POST','DELETE','HEAD') or not path.startswith('/v1/'): raise ValueError('Only Relay API methods/paths accepted')
+        product_agent=(method=='GET' and path in {'/v2/agent/profile','/v2/agent/bot/status'}) or (method=='POST' and (path=='/v2/agent/bot/next' or re.fullmatch(r'/v2/agent/bot/jobs/[a-f0-9-]{36}/result',path)))
+        if method not in ('GET','POST','DELETE','HEAD') or not (path.startswith('/v1/') or product_agent): raise ValueError('Only Relay API methods/paths accepted')
         if payload is not None: finite(payload)
         raw=b'' if payload is None else json.dumps(payload,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf8')
         if len(raw)>COMMAND_LIMIT: raise ValueError('Request body exceeds 256 KiB')

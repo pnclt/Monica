@@ -2,7 +2,7 @@
 "use strict";
 (() => {
   const root = document.getElementById("root"), modalRoot = document.getElementById("modal-root");
-  const state = {session:null, boot:null, devices:[], agents:[], logs:[], next:null, route:"overview", loading:false, modal:false, pageError:null, managedAgents:[], agentRuns:[], worker:null, notificationActivity:null, diagnosticsAt:null, featureErrors:{}};
+  const state = {session:null, boot:null, devices:[], agents:[], logs:[], next:null, route:"overview", loading:false, modal:false, pageError:null, managedAgents:[], agentRuns:[], bots:[], worker:null, notificationActivity:null, diagnosticsAt:null, featureErrors:{}};
   const hash = new URLSearchParams(location.hash.slice(1));
   let setupToken = hash.get("setup") || hash.get("setup_token") || "";
   if (setupToken) history.replaceState(null,"",location.pathname + location.search);
@@ -29,6 +29,10 @@
     model_invalid_response:"模型服务返回的数据格式不符合要求。",
     model_redirect_blocked:"模型服务返回了跳转，请填写最终接口地址。",
     worker_restarted_no_replay:"工作进程已重启，原任务结果待核实，未自动重放。",
+    bot_model_timeout:"Codex Bot 尚未在期限内返回结果，请检查是否已启动、联网并登录 Codex。",
+    bot_model_cancelled:"本次 Codex Bot 请求已停止，不会自动重发手机动作。",
+    bot_interrupted_no_replay:"Codex Bot 的处理已中断，原请求未自动重放，请核对实际状态。",
+    bot_model_failed:"Codex Bot 未能完成模型请求，请检查其运行环境与登录状态。",
     service_unavailable:"服务器功能暂不可用，请稍后刷新或联系管理员。"
   });
   function el(tag, props={}, ...children) {
@@ -103,7 +107,7 @@
   function phoneCard(d){const p=d.permissions||{};return el("article",{class:"phone-card"},el("div",{class:"phone-top"},el("div",{class:"phone-symbol","aria-hidden":"true"},"▯"),el("div",{},el("h3",{},d.name||"我的手机"),muted(d.connection_type==="rsa"?"Android 手机 · RSA 身份":d.device_id)),status(d)),el("div",{class:"facts"},el("div",{},el("label",{},"屏幕与操作"),perms(d)),el("div",{},el("label",{},"通知读取"),p.notification_access===true||p.notification===true||p.notifications===true||p.notification_listener===true?"已开启":"待开启"),el("div",{},el("label",{},"授权应用"),(d.allowed_packages||[]).map(appName).join("、")||"尚未授权"),el("div",{},el("label",{},"当前占用"),d.active_lease?"Agent 使用中":"空闲")),el("p",{class:"phone-notification tiny muted"},"最近微信通知 · "+((d.allowed_packages||[]).includes("com.tencent.mm")?notificationSummary(d.device_id,["com.tencent.mm"]):"未授权微信")),el("div",{class:"phone-bottom"},el("span",{class:"tiny muted"},"最近连接 · "+ago(d.last_seen_ms)),el("div",{class:"actions"},btn(d.control_paused?"恢复":"暂停",e=>busy(e.currentTarget,()=>pause(d)),"small"),btn("实时接管",()=>remoteControl(d),"small primary",{disabled:!d.online||d.control_paused}),btn("截图",()=>capture(d),"small",{disabled:!d.online||d.control_paused}))));}
   function emptyPhones(){return el("div",{class:"panel empty"},el("div",{class:"empty-icon"},"▯"),el("h3",{},"连接第一台手机"),el("p",{},"安装 Monica，扫描工作台中的连接码，再按手机提示开启权限。之后就可以在这里看到状态与执行记录。"),btn("添加手机",addPhone,"primary"));}
   function stat(label,value,hint,online=false){return el("div",{class:"stat"},el("div",{class:"label"},label,el("span",{class:"dot"+(online?" online":"")})),el("strong",{},value),el("div",{class:"tiny"},hint));}
-  function overview(page){page.append(el("section",{class:"welcome"},el("div",{},el("h2",{},!currentPhones().length?"从连接你的手机开始。":!currentPhones().some(d=>d.online)?"手机暂时离线，检查连接后继续。":(state.agents.some(a=>!a.revoked)||state.managedAgents.some(a=>a.enabled))?"手机已在线，随时查看执行情况。":"手机已在线，下一步连接你的 Agent。"),el("p",{},"工作台连接云端 Agent 与手机，转发通知和执行请求。你可以随时暂停远程操作，查看每一次执行的结果。"),el("div",{class:"steps-line"},"① 连接手机　→　② 开启权限　→　③ 授权 Agent")),el("div",{class:"actions"},btn(currentPhones().length?"接入 Agent":"连接手机",currentPhones().length?addAgent:addPhone,"primary"))));const online=currentPhones().filter(d=>d.online).length;const agentsActive=state.agents.filter(a=>!a.revoked).length;
+  function overview(page){page.append(el("section",{class:"welcome"},el("div",{},el("h2",{},!currentPhones().length?"从连接你的手机开始。":!currentPhones().some(d=>d.online)?"手机暂时离线，检查连接后继续。":(state.agents.some(a=>!a.managed&&!a.revoked)||state.managedAgents.some(a=>a.enabled))?"手机已在线，随时查看执行情况。":"手机已在线，下一步连接你的 Agent。"),el("p",{},"工作台连接云端 Agent 与手机，转发通知和执行请求。你可以随时暂停远程操作，查看每一次执行的结果。"),el("div",{class:"steps-line"},"① 连接手机　→　② 开启权限　→　③ 授权 Agent")),el("div",{class:"actions"},btn(currentPhones().length?"接入 Agent":"连接手机",currentPhones().length?addAgent:addPhone,"primary"))));const online=currentPhones().filter(d=>d.online).length;const agentsActive=state.agents.filter(a=>!a.managed&&!a.revoked).length;
     page.append(el("div",{class:"stats"},stat("在线手机",online,`共 ${currentPhones().length} 台手机`,!!online),stat("已授权 Agent",agentsActive,"授权不代表 Agent 正在运行"),stat("最近执行",state.logs.length,"下方显示最近一次请求的结果")));
     page.append(el("div",{class:"section-heading"},el("h2",{},"我的手机"),el("a",{href:"#phones",class:"subtle-link"},"查看全部 →")));
     page.append(currentPhones().length?el("div",{class:"phone-grid"},currentPhones().slice(0,3).map(phoneCard)):emptyPhones());
@@ -118,7 +122,8 @@
     device.addEventListener("change",()=>query());status.addEventListener("change",()=>query());page.append(el("div",{class:"toolbar"},device,status),list,el("div",{class:"logs-tail"},more));agentRunsPanel(page);}
   function externalAgents(page){page.append(el("div",{class:"flow"},[["下载 Skill","把接入包交给 Codex 或其他支持 Skill 的 Agent。"],["创建授权","选择能使用的手机，以及只读或控制权限。"],["连接并使用","Agent 完成初始化后，通过工作台调用手机。"]].map(([t,p],i)=>el("div",{class:"flow-card"},el("div",{class:"step"},i+1),el("h3",{},t),el("p",{},p)))));
     page.append(el("div",{class:"panel panel-pad"},el("div",{class:"section-heading"},el("div",{},el("h3",{},"手机执行器 Skill"),el("p",{},"包含使用说明、RSA 客户端与命令行工具。支持获取通知、查看页面与受限操作。")),el("a",{class:"button-link",href:"./api/console/skill.zip",download:"monica-phone-executor.zip"},"下载 Skill")),el("p",{class:"tiny muted"},"安装包不包含任何账号或设备密钥。连接授权由下方单独创建。")));
-    const agents=state.agents;page.append(el("div",{class:"section-heading"},el("h2",{},"外部 Skill Agent"),btn("＋ 创建授权",addAgent,"small")));
+    page.append(el("div",{class:"panel panel-pad"},el("div",{class:"section-heading"},el("div",{},el("h3",{},"Codex Bot 运行包"),el("p",{},"让已授权的 Bot 主动领取模型任务；解压后按包内说明启动，无需克隆工程。")),el("a",{class:"button-link",href:"./api/console/codex-bot.zip",download:"monica-codex-bot.zip"},"下载 Codex Bot")),el("p",{class:"tiny muted"},"运行环境需安装官方 Codex CLI 并完成登录，保持主动联网。无需开放公网入站端口或复制登录凭据；运行包不包含账号或私钥。")));
+    const agents=state.agents.filter(a=>!a.managed);page.append(el("div",{class:"section-heading"},el("h2",{},"外部 Skill Agent"),btn("＋ 创建授权",addAgent,"small")));
     if(!agents.length){page.append(el("div",{class:"panel empty"},el("h3",{},"还没有 Agent 接入"),el("p",{},"授权后，Agent 会拥有自己独立的身份。你可以随时撤销，不影响其他 Agent。")));return;}
     page.append(el("section",{class:"panel table-wrap"},el("table",{},el("thead",{},el("tr",{},["Agent","授权范围","最近请求","状态",""].map(t=>el("th",{},t)))),el("tbody",{},agents.map(a=>el("tr",{},el("td",{},a.name||"Agent",el("span",{class:"tiny mono"},a.identity_id)),el("td",{},formatGrants(a.grants)),el("td",{},ago(a.last_seen_ms)),el("td",{},a.revoked?badge("已撤销"):badge("已授权","good")),el("td",{},a.revoked?null:el("div",{class:"actions"},btn("编辑权限",()=>externalPolicyEditor(a),"small"),btn("撤销",()=>revoke(a),"small danger")))))))));
     page.append(el("p",{class:"status-note"},"“已授权”表示此 Agent 持有调用权限。是否持续工作，由该 Agent 的运行环境决定；这里不把授权状态当作在线状态。"));}
@@ -169,6 +174,7 @@
     ["ui.control","操作手机","允许打开应用、点击、滑动和输入"]
   ];
   const providerNames={openai_compatible:"OpenAI 兼容接口",qwen_native:"千问原生接口",codex_bot:"Codex Bot"};
+  function codexBotCandidates(deviceId,packages,screen){return state.agents.filter(a=>a.managed===false&&!a.revoked&&(a.grants||[]).some(g=>g.device_id===deviceId&&!g.revoked&&(g.capabilities||[]).includes("events.read")&&(!screen||(g.capabilities||[]).includes("screen.read"))&&packages.every(p=>(g.allowed_packages||g.packages||[]).includes(p))));}
   function reasonText(code){if(!code)return"无";if(errors[code])return errors[code];if(/^model_http_\d{3}$/.test(code))return"模型接口返回 HTTP "+code.slice(-3)+"，请检查模型地址、密钥和额度。";return code;}
   function notificationSummary(deviceId,packages){
     if(state.featureErrors.managed)return"诊断 API 暂不可用";
@@ -195,12 +201,14 @@
     externalAgents(page);
   }
   function managedCard(a){
-    const device=state.devices.find(d=>d.device_id===a.device_id),configured=a.model_configured===true||a.model?.configured===true;
+    const device=state.devices.find(d=>d.device_id===a.device_id),configured=a.model_configured===true;
     const last=a.last_run||state.agentRuns.find(r=>r.agent_id===agentId(a));
     const offline=state.worker?.running===false||a.worker_state==="stopped",workerReady=state.worker?.running===true&&state.worker?.leader===true;
     const issue=typeof a.last_error==="string"?reasonText(a.last_error):last&&["failed","unknown"].includes(last.state)?reasonText(last.reason_code):null;
-    const label=!a.enabled?"已关闭":offline?"已启用 · 工作进程离线":!configured?"已启用 · 模型未配置":!workerReady?"已启用 · 等待工作进程":last?.state==="running"?"正在处理":issue?"需处理错误":"已启用 · 等待新通知";
+    const relayBot=a.model?.provider==="codex_bot"&&a.model?.transport==="relay";
+    const label=!a.enabled?"已关闭":offline?"已启用 · 工作进程离线":!configured?"已启用 · 模型未配置":!workerReady?"已启用 · 等待工作进程":relayBot&&a.bot_status?.online!==true?"已启用 · 等待 Codex Bot":last?.state==="running"?"正在处理":issue?"需处理错误":"已启用 · 等待新通知";
     const details=el("dl",{class:"agent-diagnostic"},el("dt",{},"模型"),el("dd",{},configured?"配置已填写；调用是否成功以任务回执为准":"未配置，无法调用"),el("dt",{},"最近授权应用通知"),el("dd",{},notificationSummary(a.device_id,a.packages||[])),el("dt",{},"触发条件"),el("dd",{},triggerSummary(a)),el("dt",{},"最近任务"),el("dd",{},last?runLabel(last.state)+" · "+date(last.finished_at_ms||last.started_at_ms):"尚无符合条件的任务"));
+    if(relayBot){const bot=state.agents.find(v=>v.identity_id===a.model.bot_identity_id);details.append(el("dt",{},"已授权的 Codex Bot"),el("dd",{class:"codex-bot-status"},bot?.name||"已选 Bot",badge(a.bot_status?.online===true?"最近已连接":a.bot_status?"等待 Bot":"连接状态未报告",a.bot_status?.online===true?"good":"warn"),el("small",{},"最近领取请求 · "+(a.bot_status?.last_seen_at_ms?date(a.bot_status.last_seen_at_ms):"尚无记录")),el("small",{},"连接状态只反映近期轮询，模型登录与调用结果以任务回执为准。")));}
     return el("article",{class:"panel managed-card"},el("div",{class:"section-heading"},el("h3",{},a.name||"托管 Agent"),badge(label,!a.enabled?"":!configured||issue||!workerReady?"warn":"good")),el("p",{class:"agent-role"},a.role_prompt||"尚未填写角色说明"),el("div",{class:"agent-meta"},el("span",{},"手机 · "+(device?.name||a.device_id||"未选择")),el("span",{},providerNames[a.model?.provider]||"未选择模型接口"),el("span",{},a.model?.model||"未填写模型名")),el("div",{class:"permission-tags"},(a.packages||[]).map(p=>badge(appName(p))),...(a.allow_reply?[badge("允许微信回复","warn")]:[badge("不自动回复")])),details,issue?errorBox(new Error("最近任务原因 · "+issue)):null,last?.feedback?.source==="model"&&typeof last.feedback.text==="string"?el("p",{class:"agent-feedback-preview"},"最近反馈 · "+last.feedback.text.slice(0,240)):null,el("p",{class:"tiny muted"},"未符合规则、缺少通知正文或早于启用时间的通知，不会生成任务。"),el("div",{class:"managed-card-actions"},btn("编辑配置",()=>managedEditor(a),"small"),btn(a.enabled?"关闭":"启用",e=>busy(e.currentTarget,async()=>{await api(`/managed-agents/${encodeURIComponent(agentId(a))}/enabled`,{enabled:!a.enabled});await load();}),a.enabled?"small":"small primary",{disabled:!a.enabled&&!configured,title:!configured?"请先配置模型并保存":""}),btn("运行记录",()=>{location.hash="logs";},"quiet small")));
   }
   function managedEditor(existing=null){
@@ -210,31 +218,46 @@
     const role=el("textarea",{id:"managed-role",rows:4,maxlength:8000,required:true,placeholder:"例如：帮助我整理消息，遇到不确定的请求先询问，不主动发送。"},draft.role_prompt||"");
     const device=el("select",{id:"managed-device"},currentPhones().map(d=>el("option",{value:d.device_id},d.name||d.device_id)));device.value=draft.device_id||currentPhones()[0].device_id;
     const provider=el("select",{id:"model-provider"},Object.entries(providerNames).map(([id,label])=>el("option",{value:id},label)));provider.value=model.provider||"openai_compatible";
+    const initialTransport=model.transport||(model.provider==="codex_bot"?"http":"relay");
+    const transport=el("select",{id:"codex-transport"},el("option",{value:"relay"},"已授权的 Codex Bot（推荐）"),el("option",{value:"http"},"接口桥接（高级）"));transport.value=initialTransport;
+    const transportField=field("Codex 接入方式",transport);
+    const botSelect=el("select",{id:"codex-bot-identity"}),botHint=el("small",{});
+    const botField=el("div",{class:"form-field codex-bot-field"},el("label",{for:"codex-bot-identity"},"已授权的 Codex Bot"),botSelect,botHint,el("div",{class:"codex-download-row"},el("a",{href:"./api/console/codex-bot.zip",download:"monica-codex-bot.zip"},"下载 Codex Bot"),el("small",{},"解压后按包内说明启动。运行环境需先登录官方 Codex CLI，并保持联网；无需公网入站端口或复制登录凭据。")));
     const url=el("input",{id:"model-url",type:"url",autocomplete:"off",value:model.base_url||"",placeholder:"模型服务地址"});
+    const urlField=field("接口地址",url);
     const style=el("select",{id:"qwen-api-style"},el("option",{value:"text"},"文本接口"),el("option",{value:"multimodal"},"多模态接口（可接收图片）"));style.value=model.api_style||"text";
     const styleField=field("千问接口类型",style);
     const modelName=el("input",{id:"model-name",type:"text",autocomplete:"off",value:model.model||"",placeholder:"填写服务提供方给出的模型名"});
     const key=el("input",{id:"model-key",type:"password",autocomplete:"new-password",placeholder:edit?"留空保留已配置密钥":"输入模型服务密钥"});
+    const keyField=field("API 密钥",key,edit?"同一接口类型留空保留原密钥；切换类型不沿用原密钥。":"密钥只提交给当前工作台，不进入页面日志。");
     const insecure=el("input",{type:"checkbox",checked:model.allow_insecure_http===true});
+    const insecureField=el("label",{class:"checkbox"},insecure,"明确允许此模型使用 HTTP 明文连接");
     const priv=el("input",{type:"checkbox",checked:trigger.private_messages===true}),group=el("input",{type:"checkbox",checked:trigger.group_mentions===true});
     const assistant=el("input",{id:"assistant-name",type:"text",maxlength:80,required:true,value:trigger.assistant_name||"Monica",placeholder:"群聊中被 @ 的助手名称"});
     const reply=el("input",{type:"checkbox",checked:draft.allow_reply===true});
     const packageBox=el("div",{class:"choice-grid"}),capsBox=el("div",{class:"choice-grid"});let packageChecks=[],capChecks=[];
+    function updateBotChoices(){
+      const chosen=botSelect.value||model.bot_identity_id||"",packages=packageChecks.filter(c=>c.input.checked).map(c=>c.pkg),screen=capChecks.some(c=>c.id==="screen.read"&&c.input.checked);
+      const candidates=codexBotCandidates(device.value,packages,screen);
+      botSelect.replaceChildren(el("option",{value:""},candidates.length?"请选择已授权的 Bot":"暂无符合权限的 Bot"),...candidates.map(a=>el("option",{value:a.identity_id},a.name||"外部 Agent")));
+      botSelect.value=candidates.some(a=>a.identity_id===chosen)?chosen:candidates.length===1?candidates[0].identity_id:"";
+      botHint.textContent=candidates.length?"授权只允许领取指定手机的任务。Bot 需在已登录 Codex 的运行环境中启动；选中不代表在线。":"请先为外部 Agent 授予这台手机、所选应用的通知读取权限；启用屏幕观察时还需观察权限。这里不会自动扩大授权。";
+    }
     function permissions(){
       const phone=state.devices.find(d=>d.device_id===device.value);
       packageChecks=(phone?.allowed_packages||[]).filter(p=>p!=="com.monica.agent").map(pkg=>({pkg,input:el("input",{type:"checkbox",checked:edit?(draft.packages||[]).includes(pkg):pkg==="com.tencent.mm"})}));
       packageBox.replaceChildren(...packageChecks.map(c=>el("label",{class:"choice-card"},c.input,el("span",{},appName(c.pkg)))));
       capChecks=capabilityChoices.map(([id,label,hint])=>({id,input:el("input",{type:"checkbox",checked:edit?(draft.capabilities||[]).includes(id):id==="events.read"}),label,hint}));
       capsBox.replaceChildren(...capChecks.map(c=>el("label",{class:"choice-card"},c.input,el("span",{},c.label,el("small",{},c.hint)))));
-      function sync(){const control=capChecks.find(c=>c.id==="ui.control").input.checked,screen=capChecks.find(c=>c.id==="screen.read").input.checked,wechat=packageChecks.some(c=>c.pkg==="com.tencent.mm"&&c.input.checked);reply.disabled=!(control&&screen&&wechat);if(reply.disabled)reply.checked=false;}
+      function sync(){const control=capChecks.find(c=>c.id==="ui.control").input.checked,screen=capChecks.find(c=>c.id==="screen.read").input.checked,wechat=packageChecks.some(c=>c.pkg==="com.tencent.mm"&&c.input.checked);reply.disabled=!(control&&screen&&wechat);if(reply.disabled)reply.checked=false;updateBotChoices();}
       capChecks.forEach(c=>{if(c.id==="events.read"){c.input.checked=true;c.input.disabled=true;}c.input.addEventListener("change",()=>{const screen=capChecks.find(x=>x.id==="screen.read").input,control=capChecks.find(x=>x.id==="ui.control").input;if(c.id==="ui.control"&&control.checked)screen.checked=true;if(c.id==="screen.read"&&!screen.checked)control.checked=false;sync();});});packageChecks.forEach(c=>c.input.addEventListener("change",sync));sync();
     }
     device.addEventListener("change",permissions);permissions();
     const modelHint=el("p",{class:"tiny muted"});
-    function providerHint(){styleField.hidden=provider.value!=="qwen_native";modelHint.textContent=provider.value==="qwen_native"?"填写千问服务地址或完整端点与模型名；选择对应的文本或多模态类型。密钥不会回显。":provider.value==="codex_bot"?"连接独立运行并已登录的 Codex Bot 桥接服务，使用其兼容 API 地址/key；不会自动连接当前桌面对话。":"填写 OpenAI 兼容服务地址与模型名。保存不代表模型已完成请求。";}
-    provider.addEventListener("change",providerHint);providerHint();
+    function providerHint(){const codex=provider.value==="codex_bot",relay=codex&&transport.value==="relay";transportField.hidden=!codex;transport.disabled=!codex;botField.hidden=!relay;botSelect.disabled=!relay;styleField.hidden=provider.value!=="qwen_native";style.disabled=provider.value!=="qwen_native";urlField.hidden=relay;url.disabled=relay;keyField.hidden=relay;key.disabled=relay;insecureField.hidden=relay;insecure.disabled=relay;if(relay)key.value="";if(codex&&!modelName.value.trim())modelName.value="codex";modelHint.textContent=provider.value==="qwen_native"?"填写千问服务地址或完整端点与模型名；选择对应的文本或多模态类型。密钥不会回显。":codex?(relay?"Bot 主动连接工作台领取任务，无需公网入站地址或另填模型密钥。电脑离线时将等待 Bot；以后可移到独立登录的云端环境。":"连接独立运行并已登录的 Codex Bot 桥接服务，填写其兼容接口地址和密钥；不会自动连接当前桌面对话。"):"填写 OpenAI 兼容服务地址与模型名。保存不代表模型已完成请求。";}
+    provider.addEventListener("change",()=>{key.value="";if(provider.value==="codex_bot")modelName.value=model.provider==="codex_bot"?(model.model||"codex"):"codex";providerHint();});transport.addEventListener("change",()=>{key.value="";providerHint();});providerHint();
     const error=el("div",{"aria-live":"polite"});
-    const form=el("form",{class:"managed-form"},el("div",{class:"form-two"},field("名称",name),field("执行手机",device)),field("角色说明",role,"角色影响模型决策，不能扩大下面授予的权限。"),el("div",{class:"form-section"},el("h3",{},"应用与能力"),packageBox,capsBox),el("div",{class:"form-section"},el("h3",{},"触发条件"),el("label",{class:"checkbox"},priv,"微信私聊 / 其它应用新通知"),el("label",{class:"checkbox"},group,"群聊中被 @"),field("助手名称",assistant,"用于核对通知触发。基础能力仅需读取通知；屏幕观察与操作可单独授权。"),el("label",{class:"checkbox"},reply,el("span",{},"允许在微信自动发送回复",el("small",{},"需要微信、观察屏幕与操作权限。其它应用的处理反馈保存在运行记录。")))),el("div",{class:"form-section"},el("h3",{},"模型连接"),field("服务类型",provider),modelHint,styleField,field("接口地址",url),el("div",{class:"form-two"},field("模型名",modelName),field("API 密钥",key,edit?"留空保留原密钥，界面不会读取或展示已保存的密钥。":"密钥只提交给当前工作台，不进入页面日志。")),el("label",{class:"checkbox"},insecure,"明确允许此模型使用 HTTP 明文连接")),error);
+    const form=el("form",{class:"managed-form"},el("div",{class:"form-two"},field("名称",name),field("执行手机",device)),field("角色说明",role,"角色影响模型决策，不能扩大下面授予的权限。"),el("div",{class:"form-section"},el("h3",{},"应用与能力"),packageBox,capsBox),el("div",{class:"form-section"},el("h3",{},"触发条件"),el("label",{class:"checkbox"},priv,"微信私聊 / 其它应用新通知"),el("label",{class:"checkbox"},group,"群聊中被 @"),field("助手名称",assistant,"用于核对通知触发。基础能力仅需读取通知；屏幕观察与操作可单独授权。"),el("label",{class:"checkbox"},reply,el("span",{},"允许在微信自动发送回复",el("small",{},"需要微信、观察屏幕与操作权限。其它应用的处理反馈保存在运行记录。")))),el("div",{class:"form-section"},el("h3",{},"模型连接"),field("服务类型",provider),modelHint,transportField,botField,styleField,urlField,el("div",{class:"form-two"},field("模型名",modelName),keyField),insecureField),error);
     const submit=el("button",{type:"submit",class:"primary"},edit?"保存更改":"保存，暂不启用");
     form.append(el("div",{class:"modal-footer"},btn("取消",closeModal),submit));modal(edit?"编辑托管 Agent":"配置托管 Agent",form,true);
     form.addEventListener("submit",async e=>{
@@ -242,9 +265,12 @@
       if(!assistant.value.trim()){error.append(errorBox(new Error("请填写助手名称，用于通知触发识别。")));return;}
       const packages=packageChecks.filter(c=>c.input.checked).map(c=>c.pkg);
       if(!packages.length){error.append(errorBox(new Error("请至少选择一个授权应用。")));return;}
-      const modelBody={provider:provider.value,base_url:url.value.trim(),model:modelName.value.trim(),allow_insecure_http:insecure.checked};
+      const relay=provider.value==="codex_bot"&&transport.value==="relay";
+      const modelBody=relay?{provider:"codex_bot",transport:"relay",bot_identity_id:botSelect.value,model:modelName.value.trim()||"codex",api_key:null}:{provider:provider.value,base_url:url.value.trim(),model:modelName.value.trim(),allow_insecure_http:insecure.checked};
+      if(relay&&botSelect.value&&!codexBotCandidates(device.value,packages,capChecks.some(c=>c.id==="screen.read"&&c.input.checked)).some(a=>a.identity_id===botSelect.value)){error.append(errorBox(new Error("所选 Bot 的授权不覆盖当前手机和读取范围，请重新选择。")));return;}
+      if(provider.value==="codex_bot"&&!relay)modelBody.transport="http";
       if(provider.value==="qwen_native")modelBody.api_style=style.value;
-      if(key.value)modelBody.api_key=key.value;
+      if(!relay){if(key.value)modelBody.api_key=key.value;else if(provider.value!==(model.provider||"openai_compatible")||(provider.value==="codex_bot"&&transport.value!==initialTransport))modelBody.api_key=null;}
       const body={name:name.value.trim(),role_prompt:role.value,device_id:device.value,packages,capabilities:["device.read",...capChecks.filter(c=>c.input.checked).map(c=>c.id)],allow_reply:reply.checked,trigger:{private_messages:priv.checked,group_mentions:group.checked,assistant_name:assistant.value.trim()},model:modelBody};
       submit.disabled=true;
       try{await api(edit?`/managed-agents/${encodeURIComponent(agentId(draft))}`:"/managed-agents",body,edit?"PUT":"POST");key.value="";closeModal();toast(edit?"配置已保存并关闭旧运行，请明确重新启用。":"已保存。确认模型配置后，可明确启用。");await load();}
@@ -264,10 +290,10 @@
   function runTone(s){return ["completed","succeeded","executed"].includes(s)?"good":s==="failed"?"bad":["unknown","cancelled"].includes(s)?"warn":"";}
   function runDetail(run){
     const stages=run.stages||run.steps||run.events||[];
-    const labels={notification:"收到通知",trigger:"核对触发条件",observe:"观察页面",model:"模型决策",action:"执行操作",reply:"回复核对",stop:"停止",completed:"完成",feedback:"处理反馈"};
+    const labels={notification:"收到通知",trigger:"核对触发条件",observe:"观察页面",model:"模型决策",action:"执行操作",reply:"回复核对",stop:"停止",completed:"完成",feedback:"处理反馈",waiting_bot:"等待 Codex Bot 领取",model_request:"请求模型",model_response:"模型返回"};
     const reason=code=>code?el("p",{class:"run-reason"},errors[code]||code):null;
     const usage=value=>{const parts=[["输入",value?.prompt_tokens],["输出",value?.completion_tokens],["总计",value?.total_tokens]].filter(([,n])=>Number.isFinite(n)).map(([label,n])=>`${label} ${n}`);return parts.length?el("p",{class:"tiny muted"},"Token · "+parts.join(" / ")):null;};
-    const body=el("div",{},el("div",{class:"detail-grid"},el("div",{},el("label",{},"Agent"),run.agent_name||"托管 Agent"),el("div",{},el("label",{},"结果"),runLabel(run.status||run.state)),el("div",{},el("label",{},"开始时间"),date(run.started_at_ms)),el("div",{},el("label",{},"总耗时"),Number.isFinite(run.elapsed_ms)?`${run.elapsed_ms} ms`:"等待完成")),reason(run.reason_code),usage(run.usage),el("ol",{class:"stage-list"},stages.map((s,i)=>el("li",{},el("span",{class:"stage-number"},i+1),el("div",{},el("div",{class:"stage-title"},el("strong",{},labels[s.stage||s.phase||s.name]||s.stage||s.phase||s.name||"处理阶段"),badge(runLabel(s.status||s.state),runTone(s.status||s.state))),el("p",{class:"tiny muted"},date(s.at_ms||s.started_at_ms)+(Number.isFinite((s.elapsed_ms??s.duration_ms))?` · ${s.elapsed_ms??s.duration_ms} ms`:"")),reason(s.reason_code),usage(s),typeof s.chat_verified==="boolean"?el("p",{class:"tiny muted"},"聊天页核对 · "+(s.chat_verified?"通过":"未通过")):null,typeof s.reply_verified==="boolean"?el("p",{class:"tiny muted"},"回复核对 · "+(s.reply_verified?"通过":"未通过")):null,s.command_id?el("span",{class:"mono muted"},"命令 "+s.command_id):null)))));
+    const body=el("div",{},el("div",{class:"detail-grid"},el("div",{},el("label",{},"Agent"),run.agent_name||"托管 Agent"),el("div",{},el("label",{},"结果"),runLabel(run.status||run.state)),el("div",{},el("label",{},"开始时间"),date(run.started_at_ms)),el("div",{},el("label",{},"总耗时"),Number.isFinite(run.elapsed_ms)?`${run.elapsed_ms} ms`:"等待完成")),reason(run.reason_code),usage(run.usage),el("ol",{class:"stage-list"},stages.map((s,i)=>el("li",{},el("span",{class:"stage-number"},i+1),el("div",{},el("div",{class:"stage-title"},el("strong",{},labels[s.stage||s.phase||s.name]||s.stage||s.phase||s.name||"处理阶段"),s.status||s.state?badge(runLabel(s.status||s.state),runTone(s.status||s.state)):null),el("p",{class:"tiny muted"},date(s.at_ms||s.started_at_ms)+(Number.isFinite((s.elapsed_ms??s.duration_ms))?` · ${s.elapsed_ms??s.duration_ms} ms`:"")),reason(s.reason_code),usage(s),typeof s.chat_verified==="boolean"?el("p",{class:"tiny muted"},"聊天页核对 · "+(s.chat_verified?"通过":"未通过")):null,typeof s.reply_verified==="boolean"?el("p",{class:"tiny muted"},"回复核对 · "+(s.reply_verified?"通过":"未通过")):null,s.command_id?el("span",{class:"mono muted"},"命令 "+s.command_id):null)))));
     if(run.feedback?.source==="model"&&typeof run.feedback.text==="string")body.append(el("section",{class:"run-feedback"},el("h3",{},"处理反馈"),el("p",{},run.feedback.text),el("span",{class:"tiny muted"},run.feedback.sent===true?"已发送反馈，请结合操作回执核对。":"已保存到运行记录，未向手机应用发送。")));
     if(!stages.length)body.append(el("p",{class:"status-note"},"尚无阶段回执，请刷新运行记录查看；没有用推测步骤代替真实结果。"));
     if(run.error)body.append(errorBox(new Error(typeof run.error==="string"?run.error:run.error.message||run.error.code)));
@@ -415,7 +441,7 @@
         if(i===0)state.devices=r.value.devices||[];
         if(i===1)state.agents=r.value.agents||[];
         if(i===2){state.logs=r.value.items||[];state.next=r.value.next_cursor;}
-        if(i===3){state.managedAgents=r.value.agents||r.value.managed_agents||[];state.worker=r.value.worker||null;state.notificationActivity=Array.isArray(r.value.notification_activity)?r.value.notification_activity:null;state.diagnosticsAt=Date.now();delete state.featureErrors.managed;}
+        if(i===3){state.managedAgents=r.value.agents||r.value.managed_agents||[];state.bots=r.value.bots||[];state.worker=r.value.worker||null;state.notificationActivity=Array.isArray(r.value.notification_activity)?r.value.notification_activity:null;state.diagnosticsAt=Date.now();delete state.featureErrors.managed;}
         if(i===4){state.agentRuns=r.value.runs||r.value.items||[];delete state.featureErrors.runs;}
       }else if(i<3)firstError=firstError||r.reason;
       else {if(i===3){state.worker=null;state.notificationActivity=null;}state.featureErrors[i===3?"managed":"runs"]=r.reason;if(r.reason.status===401)firstError=r.reason;}

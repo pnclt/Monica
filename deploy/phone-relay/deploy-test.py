@@ -64,6 +64,15 @@ class ConsumerDeliveryTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_codex_bot_curated_image_sources_and_release_version(self):
+        expected=('services/codex-bot/relay_bot.py','services/codex-bot/monica_codex_bot.py','services/codex-bot/README.md','services/visual-agent/monica_visual/__init__.py','services/visual-agent/monica_visual/codex_backend.py')
+        docker=(HERE/'Dockerfile').read_text();transport=(HERE/'deploy.sh').read_text();workflow=(HERE.parents[1]/'.github/workflows/monica-ecs-deploy.yml').read_text()
+        for name in expected:
+            self.assertIn(name,docker);self.assertIn(name,transport);self.assertIn(name,workflow)
+        self.assertNotIn('COPY services/codex-bot /',docker);self.assertNotIn('COPY services/visual-agent /',docker)
+        self.assertIn('COPY services/phone-relay/requirements.lock /app/services/phone-relay/requirements.lock',docker)
+        self.assertIn("'consumer_apk_version': '0.8.1'",(HERE/'deploy-configure.py').read_text())
+
     def test_legacy_endpoint_is_saved_before_pending_http_deploy_and_survives_failure(self):
         value={'operation':'deploy','commit':'a'*40,'run_id':'123-1','public_host':'192.0.2.10'}
         with tempfile.TemporaryDirectory() as folder:
