@@ -269,11 +269,23 @@ class SshBoundaryTests(unittest.TestCase):
             with self.subTest(deadline=deadline), self.assertRaises(transfer.TransferError):
                 transfer.Transport(["ssh", "synthetic.invalid"], deadline=deadline)
 
-    def test_overall_deadline_is_capped_to_twenty_two_minutes(self):
-        before = time.time()
-        client = transfer.Transport(["ssh", "synthetic.invalid"], deadline=before + 100000)
-        self.assertLessEqual(client.deadline, time.time() + 1320)
-        self.assertGreater(client.deadline, before + 1310)
+    def test_overall_deadline_is_capped_to_thirty_five_minutes(self):
+        self.assertEqual(transfer.CHUNK_TIMEOUT, 600)
+        with mock.patch.object(transfer.time, "time", return_value=1000):
+            client = transfer.Transport(["ssh", "synthetic.invalid"], deadline=100000)
+        self.assertEqual(client.deadline, 3100)
+        completed = subprocess.CompletedProcess([], 0, b"ok", b"")
+        with mock.patch.object(transfer.subprocess, "run", return_value=completed) as run:
+            with mock.patch.object(transfer.time, "time", return_value=1001):
+                client.remote("synthetic chunk", timeout=600)
+            self.assertEqual(run.call_args.kwargs["timeout"], 600)
+            with mock.patch.object(transfer.time, "time", return_value=3093):
+                client.remote("synthetic chunk", timeout=600)
+            self.assertEqual(run.call_args.kwargs["timeout"], 7)
+            run.reset_mock()
+            with mock.patch.object(transfer.time, "time", return_value=3100), self.assertRaises(transfer.TransferError):
+                client.remote("synthetic chunk", timeout=600)
+            run.assert_not_called()
 
 
 class ParallelTransferTests(FakeSshFixture):
@@ -335,10 +347,14 @@ class ParallelTransferTests(FakeSshFixture):
 
     def test_aggregate_thirty_two_kib_per_second_rejects_large_archive_before_stage(self):
         paths = self.payloads()
+        # Use the approximate measured deployment size. With the enlarged
+        # budget a small synthetic archive would correctly fit even at 32 KiB/s.
+        with paths["images"].open("ab") as stream:
+            stream.truncate(90 * MIB)
         prefix_file = self.root / "ssh-args.json"
         prefix_file.write_text(json.dumps(self.prefix))
         args = ["deploy-transfer.py", "--ssh-argv", str(prefix_file), "--payload", str(paths["images"]),
-                "--deadline", str(time.time() + 1440)]
+                "--deadline", str(time.time() + 2280)]
         probe = {"bytes": 4 * MIB, "elapsed_ms": 128000, "bytes_per_second": 32 * 1024}
         with mock.patch.object(sys, "argv", args), mock.patch.object(transfer.Transport, "probe", return_value=probe), \
              mock.patch.object(transfer.Transport, "create_stage") as create, \

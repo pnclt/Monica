@@ -127,7 +127,7 @@ python3 - "$private/ssh-argv.json" "${ssh_args[@]}" -- "$host" <<'SSH_ARGV'
 import json,sys
 with open(sys.argv[1],'w') as stream:json.dump(['ssh',*sys.argv[2:]],stream)
 SSH_ARGV
-transfer_args=(--ssh-argv "$private/ssh-argv.json" --payload "$private/payload.tar.gz" --deadline "$((deploy_started+1440))")
+transfer_args=(--ssh-argv "$private/ssh-argv.json" --payload "$private/payload.tar.gz" --deadline "$((deploy_started+2280))")
 if [[ $operation == deploy ]]; then transfer_args+=(--images "$selected_bundle"); fi
 printf '%s\n' 'Measuring four independent SSH streams before bounded parallel archive transfer'
 python3 deploy/phone-relay/deploy-transfer.py "${transfer_args[@]}"
