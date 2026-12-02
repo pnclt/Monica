@@ -187,9 +187,24 @@ class ConfigurationTests(unittest.TestCase):
         for line in remote.splitlines():
             if 'docker run ' in line:self.assertIn('--pull=never',line)
         self.assertIn('docker save python:3.12-slim-bookworm postgres:17-bookworm',runner)
-        self.assertIn('docker load >/dev/null',runner)
+        transfer=(HERE/'deploy-transfer.py').read_text()
+        self.assertIn('docker load < ',transfer)
+        self.assertIn('deploy-transfer.py "${transfer_args[@]}"',runner)
+        self.assertNotIn('Streaming selected compressed Docker archive over SSH',runner)
         self.assertIn('runner_resolved_image_evidence=',remote)
         self.assertIn('deploy-image-evidence.py" verify',remote)
+
+    def test_parallel_transport_preserves_original_ssh_prefix_and_both_archives(self):
+        runner=(HERE/'deploy.sh').read_text()
+        block=runner.split("<<'SSH_ARGV'\n",1)[1].split('\nSSH_ARGV',1)[0]
+        import sys
+        with tempfile.TemporaryDirectory() as folder:
+            target=Path(folder)/'ssh.json'
+            expected=['-F','/dev/null','-o','StrictHostKeyChecking=yes','--','example.invalid']
+            with mock.patch.object(sys,'argv',['probe',str(target),*expected]):exec(compile(block,'synthetic-ssh-prefix','exec'),{})
+            self.assertEqual(json.loads(target.read_text()),['ssh',*expected])
+        self.assertIn('--payload "$private/payload.tar.gz"',runner)
+        self.assertIn('--images "$selected_bundle"',runner)
 
     def test_addresses_and_no_configuration_injection(self):
         valid={'operation':'deploy','commit':'a'*40,'run_id':'123-1','public_host':'192.0.2.10'}

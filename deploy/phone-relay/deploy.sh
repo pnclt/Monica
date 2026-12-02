@@ -4,6 +4,7 @@
 set +x
 set -euo pipefail
 umask 077
+deploy_started=$(date +%s)
 fail() { printf 'Deployment transport error: %s\n' "$1" >&2; exit 1; }
 [[ -n ${SERVER_HOST:-} && -n ${SERVER_SSH_KEY:-} && -n ${MONICA_BOOTSTRAP_RECIPIENT:-} ]] || fail 'Server/SSH key/bootstrap recipient must be configured'
 host=$SERVER_HOST; user=${SERVER_USER:-root}; port=${SERVER_PORT:-22}
@@ -122,11 +123,14 @@ tar -czf "$private/payload.tar.gz" \
     services/phone-relay/monica_relay services/phone-relay/requirements.lock \
     contracts/phone-executor/v1 deploy/phone-relay \
     -C "$private" deploy-input.json bootstrap-recipient.pem "${extra_payload[@]}"
-if [[ $operation == deploy ]]; then
-    printf '%s\n' 'Streaming selected compressed Docker archive over SSH'
-    ssh "${ssh_args[@]}" -- "$host" 'test "$(id -u)" = 0 && docker load >/dev/null' < "$selected_bundle"
-fi
-ssh "${ssh_args[@]}" -- "$host" 'set -eu; umask 077; stage=$(mktemp -d /tmp/monica-deploy.XXXXXXXX); trap '\''rm -rf -- "$stage"'\'' EXIT; tar -xzf - -C "$stage"; bash "$stage/deploy/phone-relay/deploy-remote.sh" "$stage"' < "$private/payload.tar.gz"
+python3 - "$private/ssh-argv.json" "${ssh_args[@]}" -- "$host" <<'SSH_ARGV'
+import json,sys
+with open(sys.argv[1],'w') as stream:json.dump(['ssh',*sys.argv[2:]],stream)
+SSH_ARGV
+transfer_args=(--ssh-argv "$private/ssh-argv.json" --payload "$private/payload.tar.gz" --deadline "$((deploy_started+1440))")
+if [[ $operation == deploy ]]; then transfer_args+=(--images "$selected_bundle"); fi
+printf '%s\n' 'Measuring four independent SSH streams before bounded parallel archive transfer'
+python3 deploy/phone-relay/deploy-transfer.py "${transfer_args[@]}"
 out=${GITHUB_WORKSPACE:-$PWD}/artifacts/ecs-relay-delivery
 mkdir -p "$out"
 # This static archive contains only the four allowlisted delivery filenames.
