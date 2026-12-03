@@ -20,7 +20,7 @@ from monica_codex_bot import BotBackend,BackendError,normalized_messages,INSTRUC
 
 
 def emit(event,**fields):
-    print(json.dumps({'event':event,**fields},ensure_ascii=False),flush=True)
+    print(json.dumps({'event':event,**fields,'at_ms':int(time.time()*1000)},ensure_ascii=False),flush=True)
 
 
 def safe_code(error):
@@ -45,7 +45,14 @@ class Runner:
         self.runtime=self.state/'bot-runtime';self.runtime.mkdir(parents=True,exist_ok=True);rsa_auth.protect(self.runtime,True)
         self.pending=self.runtime/'pending.json'
         self.executable=shutil.which(executable) or executable
-        self.factory=lambda:Client.from_state(self.state,ca_file=ca_file,direct=direct)
+        def factory():
+            try:return Client.from_state(self.state,ca_file=ca_file,direct=direct)
+            except rsa_auth.AuthError:
+                # Keep the existing identity, ACL and pin checks authoritative.
+                # Bootstrap is a read; no initialization or pin replacement is
+                # attempted, and private exception details never reach logs.
+                raise RelayError('Bot bootstrap unavailable; existing identity retained','bot_bootstrap_unavailable') from None
+        self.factory=factory
         self.backend_factory=backend_factory or (lambda model,timeout:BotBackend(self.executable,timeout,model))
 
     def authenticated(self):
@@ -123,13 +130,14 @@ def main():
     args=p.parse_args();runner=Runner(args.state_dir,args.codex,args.direct,args.ca_file)
     if not runner.authenticated():emit('not_ready',code='codex_login_required');return 1
     with rsa_auth.state_lock(runner.runtime):
-        profile=runner.factory().profile();emit('ready',identity_id=profile['identity_id'],cli_logged_in=True)
-        last_check=time.monotonic()
+        ready=False;last_check=time.monotonic()
         while True:
             try:
                 if time.monotonic()-last_check>30:
                     if not runner.authenticated():emit('not_ready',code='codex_login_required');return 1
                     last_check=time.monotonic()
+                if not ready:
+                    profile=runner.factory().profile();emit('ready',identity_id=profile['identity_id'],cli_logged_in=True);ready=True
                 outcome=runner.once()
                 if args.once:emit(outcome);return 0
                 if outcome=='idle':time.sleep(1)
