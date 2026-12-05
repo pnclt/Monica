@@ -264,14 +264,18 @@ class ManagedTests(unittest.TestCase):
         # Signed WebSocket ingestion is separately exercised below.
         with ModelFixture([{"action":"reply","text":"Synthetic reply"}]) as server:
             agent=self.manager.save(self.user,self.body(server.model,True));self.manager.set_enabled(self.user,agent["agent_id"],True);self.event('[4条]Synthetic person: Synthetic incoming task')
-            clicks=[];draft="";sent=False
+            clicks=[];names=[];draft="";sent=False;observations=0
             def observation():
+                nonlocal observations
+                observations+=1
+                if observations==1:
+                    return {"frame":{"frame_id":str(uuid.uuid4()),"sha256":"a"*64,"package":"com.tencent.mm","width":1000,"height":2000},"execution_epoch":1,"perception":{"page":"unknown","trustworthy":False}}
                 return {"frame":{"frame_id":str(uuid.uuid4()),"sha256":"a"*64,"package":"com.tencent.mm","width":1000,"height":2000},"execution_epoch":1,"perception":{"page":"wechat.chat","trustworthy":True,"chat_title":"Synthetic person","visible_text_lines":[{"text":"Synthetic incoming task","bounds":[100,200,700,300]}],"composer":{"text":draft,"input_bounds":[100,1800,700,1900],"send_button":{"text":"发送","bounds":[820,1800,980,1900],"confidence":.99}},"outgoing_messages":[{"text":"Synthetic reply","direction":"outgoing","evidence":"green_bubble"}] if sent else []}}
             async def phone():
                 nonlocal draft,sent
                 while True:
                     for packet in await asyncio.to_thread(self.db.next_commands,self.actor,self.generation):
-                        command=packet["command"];name=command["name"];result={}
+                        command=packet["command"];name=command["name"];names.append(name);result={}
                         if name=="observe":result=observation()
                         elif name=="input_text":draft=command["parameters"]["text"];result={"input_verified":True,"text":draft}
                         elif name=="tap":
@@ -290,6 +294,9 @@ class ManagedTests(unittest.TestCase):
             asyncio.run(run());run=self.manager.runs(self.user,{})["items"][0]
             self.assertEqual(run["state"],"completed",run["reason_code"]);self.assertEqual(run["reason_code"],"reply_verified");self.assertEqual(len(clicks),2)
             self.assertEqual(sum(click["x"]>.8 for click in clicks),1)
+            self.assertEqual(names.count('notification.open'),1);self.assertEqual(names.count('input_text'),1)
+            self.assertEqual(len(server.requests),1)
+            self.assertIn('notification_chat_waiting',[s['stage'] for s in run['stages']])
             self.assertIsNone(self.manager.claim(agent["agent_id"]))
 
     def test_outgoing_evidence_requires_positive_new_bubble(self):

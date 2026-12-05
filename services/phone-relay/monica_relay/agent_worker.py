@@ -383,14 +383,29 @@ class AgentWorker:
                 visible_line_count=len(perception.get("visible_text_lines",[])))
             raise WorkerError(code)
 
+    async def wait_notification_chat(self):
+        # Opening a notification can leave its heads-up banner over WeChat's
+        # title for a few seconds. Re-read only; never re-open the notification
+        # or allow a mismatched recipient through while waiting for it to fade.
+        started=time.monotonic()
+        transient={"chat_page_unrecognized","chat_page_untrusted","chat_title_missing","notification_message_not_visible"}
+        for attempt in range(4):
+            observation=await self.observe()
+            code=chat_verification_error(observation,self.message)
+            if code is None:
+                await self.stage("notification_chat_verified",chat_verified=True)
+                return observation
+            if code not in transient or attempt==3 or time.monotonic()-started>=12:
+                await self.verify_notification_chat(observation)
+            await self.stage("notification_chat_waiting",reason_code=code,chat_verified=False)
+            await asyncio.sleep(.75)
+
     async def run(self):
         await self.stage("notification_claimed")
         if self.message["package"]=="com.tencent.mm" and self.row["allow_reply"]:
             await self.ensure_lease()
             await self.execute("notification.open",{"notification_key":self.message["notification_key"]})
-            await self.observe()
-            await self.verify_notification_chat(self.observation)
-            await self.stage("notification_chat_verified",chat_verified=True)
+            await self.wait_notification_chat()
         context={"notification_data":{"package":self.message["package"],"conversation":self.message["conversation"],"sender":self.message["sender"],"text":self.message["text"],"is_group":self.message["is_group"]},"reply_allowed":self.row["allow_reply"],"observation":self.observation}
         history=await self.call(self.manager.context_load,self.row,self.message)
         history_source='verified_turns' if history else 'visible_chat_only' if self.observation else 'identity_ambiguous' if not self.message['history_reusable'] else 'none'

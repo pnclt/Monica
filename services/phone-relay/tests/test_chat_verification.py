@@ -2,6 +2,7 @@
 import asyncio
 import unittest
 from unittest.mock import AsyncMock
+from unittest import mock
 
 from monica_relay.agent_worker import AgentWorker, WorkerError, notification_message, chat_verification_error
 
@@ -62,6 +63,38 @@ class ChatVerificationTests(unittest.TestCase):
         metadata=worker.stage.call_args.kwargs
         self.assertEqual(metadata['reason_code'],'chat_wrong_app');self.assertFalse(metadata['chat_verified'])
         self.assertNotIn('text',metadata);self.assertNotIn('chat_title',metadata)
+
+    def worker(self,observations):
+        worker=AgentWorker.__new__(AgentWorker);worker.message=self.parse();worker.stage=AsyncMock()
+        worker.observe=AsyncMock(side_effect=observations);worker.execute=AsyncMock()
+        return worker
+
+    def test_heads_up_banner_can_fade_before_exact_chat_verification(self):
+        covered={'frame':{'package':'com.tencent.mm'},'perception':{'page':'unknown','trustworthy':False}}
+        worker=self.worker([covered,self.observation()])
+        with mock.patch('monica_relay.agent_worker.asyncio.sleep',new_callable=AsyncMock):
+            result=asyncio.run(worker.wait_notification_chat())
+        self.assertEqual(result['perception']['chat_title'],'Synthetic contact')
+        self.assertEqual(worker.observe.await_count,2);worker.execute.assert_not_awaited()
+        self.assertEqual([call.args[0] for call in worker.stage.await_args_list],['notification_chat_waiting','notification_chat_verified'])
+
+    def test_waiting_is_bounded_and_never_accepts_a_different_recipient(self):
+        covered={'frame':{'package':'com.tencent.mm'},'perception':{'page':'unknown'}}
+        worker=self.worker([covered]*4)
+        with mock.patch('monica_relay.agent_worker.asyncio.sleep',new_callable=AsyncMock):
+            with self.assertRaises(WorkerError) as error:asyncio.run(worker.wait_notification_chat())
+        self.assertEqual(error.exception.code,'chat_page_unrecognized');self.assertEqual(worker.observe.await_count,4)
+        worker.execute.assert_not_awaited()
+        other=self.observation();other['perception']['chat_title']='Other contact'
+        worker=self.worker([other,self.observation()])
+        with self.assertRaises(WorkerError) as error:asyncio.run(worker.wait_notification_chat())
+        self.assertEqual(error.exception.code,'chat_title_mismatch');self.assertEqual(worker.observe.await_count,1)
+        worker.execute.assert_not_awaited()
+
+    def test_waiting_does_not_hide_control_revocation_or_observation_errors(self):
+        worker=self.worker([WorkerError('control_paused')])
+        with self.assertRaises(WorkerError) as error:asyncio.run(worker.wait_notification_chat())
+        self.assertEqual(error.exception.code,'control_paused');self.assertEqual(worker.observe.await_count,1)
 
 
 if __name__=='__main__':unittest.main()
