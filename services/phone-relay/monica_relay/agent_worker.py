@@ -115,7 +115,8 @@ def notification_message(raw,trigger,enabled_at,packages):
     key=raw.get("notification_key") or raw.get("key")
     if wechat and (not isinstance(key,str) or not 1<=len(key)<=4096):return None
     messages=raw.get("messages")
-    if not isinstance(messages,list) or not messages:
+    legacy_notification=not isinstance(messages,list) or not messages
+    if legacy_notification:
         messages=[{"text":raw.get("big_text") or raw.get("text"),"timestamp_ms":raw.get("notification_when_ms") or raw.get("posted_at_ms"),"sender":""}]
     alias=trigger["assistant_name"].strip()
     for item in reversed(messages):
@@ -126,7 +127,9 @@ def notification_message(raw,trigger,enabled_at,packages):
         if not isinstance(sender,str):continue
         if normalized(sender)==normalized(alias) and sender:continue
         mentioned=bool(re.search(r"@"+re.escape(alias)+r"(?=$|\s|\u2005|[，,:：。!?！？])",text)) or any(marker in text for marker in ("[有人@我]","[有人@你]","有人@了我"))
-        body=re.sub(r"^\[\d+条\]\s*","",text.strip())
+        body=text.strip()
+        aggregated=bool(wechat and legacy_notification and re.match(r"^\[\d+条\]",body))
+        if aggregated:body=re.sub(r"^\[\d+条\]\s*","",body)
         body=re.sub(r"^\[有人@(?:我|你)\]\s*","",body)
         prefix=re.match(r"^([^:：\n]{1,80})[:：]\s*(.+)$",body,re.S)
         # A colon can be ordinary private-message punctuation. Only structured
@@ -141,6 +144,13 @@ def notification_message(raw,trigger,enabled_at,packages):
                 if not sender:sender=prefix.group(1)
                 body=prefix.group(2)
         elif not trigger["private_messages"]:continue
+        elif aggregated:
+            # Legacy WeChat unread summaries wrap a private message as
+            # "[N条]Contact: body". Strip only an exact notification-title
+            # prefix; ordinary colons, other names and structured messages
+            # must remain content, not guessed conversation identities.
+            private_prefix=re.match(r"^"+re.escape(title)+r"\s*[:：]\s*(.+)$",body,re.S)
+            if private_prefix:body=private_prefix.group(1)
         if not body.strip():continue
         conversation_hash,identity_source,reusable=conversation_identity(raw,title,sender,group,item)
         return {"package":raw["package"],"conversation":title,"sender":sender,"text":body.strip(),"is_group":group,"notification_key":key,"conversation_hash":conversation_hash,"identity_source":identity_source,"history_reusable":reusable,"message_hash":sha(canonical([raw["package"],conversation_hash,sender,body,timestamp])),"received_at_ms":received}
@@ -258,6 +268,18 @@ def message_visible(observation,message):
     return normalized(message["text"]) in normalized(text)
 
 
+def chat_verification_error(observation,message):
+    """Return the specific failed guard; never relax recipient/text checks."""
+    perception=observation.get("perception",{})
+    if observation.get("frame",{}).get("package")!="com.tencent.mm":return "chat_wrong_app"
+    if perception.get("page")!="wechat.chat":return "chat_page_unrecognized"
+    if not isinstance(perception.get("chat_title"),str) or not normalized(perception["chat_title"]):return "chat_title_missing"
+    if perception.get("trustworthy") is not True:return "chat_page_untrusted"
+    if not chat_ok(observation,message):return "chat_title_mismatch"
+    if not message_visible(observation,message):return "notification_message_not_visible"
+    return None
+
+
 class AgentWorker:
     def __init__(self,manager):
         self.manager,self.db=manager,manager.db
@@ -351,13 +373,23 @@ class AgentWorker:
         self.observation=value
         return value
 
+    async def verify_notification_chat(self,observation):
+        code=chat_verification_error(observation,self.message)
+        if code:
+            perception=observation.get("perception",{})
+            await self.stage("notification_chat_check_failed",reason_code=code,
+                chat_verified=False,perception_trustworthy=perception.get("trustworthy") is True,
+                chat_title_present=isinstance(perception.get("chat_title"),str) and bool(perception["chat_title"]),
+                visible_line_count=len(perception.get("visible_text_lines",[])))
+            raise WorkerError(code)
+
     async def run(self):
         await self.stage("notification_claimed")
         if self.message["package"]=="com.tencent.mm" and self.row["allow_reply"]:
             await self.ensure_lease()
             await self.execute("notification.open",{"notification_key":self.message["notification_key"]})
             await self.observe()
-            if not chat_ok(self.observation,self.message) or not message_visible(self.observation,self.message):raise WorkerError("notification_chat_unverified")
+            await self.verify_notification_chat(self.observation)
             await self.stage("notification_chat_verified",chat_verified=True)
         context={"notification_data":{"package":self.message["package"],"conversation":self.message["conversation"],"sender":self.message["sender"],"text":self.message["text"],"is_group":self.message["is_group"]},"reply_allowed":self.row["allow_reply"],"observation":self.observation}
         history=await self.call(self.manager.context_load,self.row,self.message)
@@ -423,7 +455,7 @@ class AgentWorker:
         current=await self.live()
         if not current["allow_reply"] or "ui.control" not in current["capabilities"]:raise WorkerError("reply_not_allowed")
         observation=await self.observe()
-        if not chat_ok(observation,self.message) or not message_visible(observation,self.message):raise WorkerError("notification_chat_unverified")
+        await self.verify_notification_chat(observation)
         composer=observation["perception"].get("composer",{})
         if not isinstance(composer.get("text"),str):raise WorkerError("composer_unverified")
         if composer["text"]!="":raise WorkerError("existing_draft")

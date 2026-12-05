@@ -71,7 +71,7 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIn(name,docker);self.assertIn(name,transport);self.assertIn(name,workflow)
         self.assertNotIn('COPY services/codex-bot /',docker);self.assertNotIn('COPY services/visual-agent /',docker)
         self.assertIn('COPY services/phone-relay/requirements.lock /app/services/phone-relay/requirements.lock',docker)
-        self.assertIn("'consumer_apk_version': '0.8.2'",(HERE/'deploy-configure.py').read_text())
+        self.assertIn("'consumer_apk_version': '0.8.3'",(HERE/'deploy-configure.py').read_text())
 
     def test_legacy_endpoint_is_saved_before_pending_http_deploy_and_survives_failure(self):
         value={'operation':'deploy','commit':'a'*40,'run_id':'123-1','public_host':'192.0.2.10'}

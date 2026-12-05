@@ -25,7 +25,14 @@
     effect_unknown:"操作可能已提交，请核对手机画面，不要盲目重复。",
     stale_fence:"本次控制会话已失效，请退出后重新开始。",
     not_found:"记录或连接已结束，请刷新查看当前状态。",
-    existing_draft:"手机输入框已有草稿，未覆盖。请先在手机处理草稿。",
+    existing_draft:"手机输入框已有未发送的草稿，本次未覆盖，也未发送回复。请先在手机处理草稿后再继续。",
+    notification_chat_unverified:"未能核实聊天页面、聊天对象或通知正文，本次未自动回复。请查看任务阶段和手机当前页面。",
+    chat_wrong_app:"手机当前前台不是微信，本次未自动回复。请检查通知是否正确打开了微信。",
+    chat_page_unrecognized:"当前页面未识别为微信聊天页，本次未自动回复。请检查通知是否打开了正确页面。",
+    chat_page_untrusted:"已识别聊天页，但页面识别结果不够可靠，本次未自动回复。请检查页面是否清晰、完整。",
+    chat_title_missing:"没有读到聊天页顶部的名称，无法确认正在与谁聊天，本次未自动回复。",
+    chat_title_mismatch:"聊天页名称与通知中的聊天对象不一致，为避免发错人，本次未自动回复。",
+    notification_message_not_visible:"在当前聊天页中没有核实到这条通知的正文，本次未自动回复。可能是消息尚未显示、已滚出画面或识别未匹配。",
     model_endpoint_blocked:"模型接口地址被服务器访问策略阻止，请核对地址和部署允许范围。",
     model_dns_failed:"服务器无法解析模型服务地址。",
     model_transport_failed:"服务器无法连接模型服务，请检查地址与网络。",
@@ -179,6 +186,7 @@
   const providerNames={openai_compatible:"OpenAI 兼容接口",qwen_native:"千问原生接口",codex_bot:"Codex Bot"};
   function codexBotCandidates(deviceId,packages,screen){return state.agents.filter(a=>a.managed===false&&!a.revoked&&(a.grants||[]).some(g=>g.device_id===deviceId&&!g.revoked&&(g.capabilities||[]).includes("events.read")&&(!screen||(g.capabilities||[]).includes("screen.read"))&&packages.every(p=>(g.allowed_packages||g.packages||[]).includes(p))));}
   function reasonText(code){if(!code)return"无";if(errors[code])return errors[code];if(/^model_http_\d{3}$/.test(code))return"模型接口返回 HTTP "+code.slice(-3)+"，请检查模型地址、密钥和额度。";return code;}
+  function reasonWithCode(code){const text=reasonText(code);return code&&text!==code?text+"（"+code+"）":text;}
   function notificationSummary(deviceId,packages){
     if(state.featureErrors.managed)return"诊断 API 暂不可用";
     if(!state.diagnosticsAt)return"等待服务器报告";
@@ -211,7 +219,7 @@
     const device=state.devices.find(d=>d.device_id===a.device_id),configured=a.model_configured===true;
     const last=a.last_run||state.agentRuns.find(r=>r.agent_id===agentId(a));
     const offline=state.worker?.running===false||a.worker_state==="stopped",workerReady=state.worker?.running===true&&state.worker?.leader===true;
-    const issue=typeof a.last_error==="string"?reasonText(a.last_error):last&&["failed","unknown"].includes(last.state)?reasonText(last.reason_code):null;
+    const issue=typeof a.last_error==="string"?reasonWithCode(a.last_error):last&&["failed","unknown"].includes(last.state)?reasonWithCode(last.reason_code):null;
     const relayBot=a.model?.provider==="codex_bot"&&a.model?.transport==="relay";
     const label=!a.enabled?"已关闭":offline?"已启用 · 工作进程离线":!configured?"已启用 · 模型未配置":!workerReady?"已启用 · 等待工作进程":relayBot&&a.bot_status?.online!==true?"已启用 · 等待 Codex Bot":last?.state==="running"?"正在处理":last?.reason_code==="screen_locked"?"手机锁屏，等待解锁":issue?"暂未完成，请查看原因":"正在运行 · 等待新消息";
     const details=el("dl",{class:"agent-diagnostic"},el("dt",{},"模型"),el("dd",{},configured?"配置已填写；调用是否成功以任务回执为准":"未配置，无法调用"),el("dt",{},"最近授权应用通知"),el("dd",{},notificationSummary(a.device_id,a.packages||[])),el("dt",{},"触发条件"),el("dd",{},triggerSummary(a)),el("dt",{},"最近任务"),el("dd",{},last?runLabel(last.state)+" · "+date(last.finished_at_ms||last.started_at_ms):"尚无符合条件的任务"));
@@ -322,13 +330,13 @@
   function runTone(s){return ["completed","succeeded","executed"].includes(s)?"good":s==="failed"?"bad":["unknown","cancelled"].includes(s)?"warn":"";}
   function runDetail(run){
     const stages=run.stages||run.steps||run.events||[];
-    const labels={notification:"收到通知",trigger:"核对触发条件",observe:"观察页面",model:"模型决策",action:"执行操作",reply:"回复核对",stop:"停止",completed:"完成",feedback:"处理反馈",waiting_bot:"等待 Codex Bot 领取",model_request:"请求模型",model_response:"模型返回",context_loaded:"读取会话上下文",context_saved:"保存会话上下文",reply_verified:"核实已发送回复",app_background_completed:"已返回后台等待新消息",app_background_unsupported:"当前手机不支持自动返回后台",app_background_failed:"返回后台未完成"};
-    const reason=code=>code?el("p",{class:"run-reason"},errors[code]||code):null;
+    const labels={notification:"收到通知",notification_chat_check_failed:"通知与聊天页面核验未通过",trigger:"核对触发条件",observe:"观察页面",model:"模型决策",action:"执行操作",reply:"回复核对",stop:"停止",completed:"完成",feedback:"处理反馈",waiting_bot:"等待 Codex Bot 领取",model_request:"请求模型",model_response:"模型返回",context_loaded:"读取会话上下文",context_saved:"保存会话上下文",reply_verified:"核实已发送回复",app_background_completed:"已返回后台等待新消息",app_background_unsupported:"当前手机不支持自动返回后台",app_background_failed:"返回后台未完成"};
+    const reason=code=>code?el("p",{class:"run-reason"},reasonWithCode(code)):null;
     const usage=value=>{const parts=[["输入",value?.prompt_tokens],["输出",value?.completion_tokens],["总计",value?.total_tokens]].filter(([,n])=>Number.isFinite(n)).map(([label,n])=>`${label} ${n}`);return parts.length?el("p",{class:"tiny muted"},"Token · "+parts.join(" / ")):null;};
-    const body=el("div",{},el("div",{class:"detail-grid"},el("div",{},el("label",{},"Agent"),run.agent_name||"托管 Agent"),el("div",{},el("label",{},"结果"),runOutcome(run)),el("div",{},el("label",{},"开始时间"),date(run.started_at_ms)),el("div",{},el("label",{},"总耗时"),Number.isFinite(run.elapsed_ms)?`${run.elapsed_ms} ms`:"等待完成")),reason(run.reason_code),usage(run.usage),el("ol",{class:"stage-list"},stages.map((s,i)=>el("li",{},el("span",{class:"stage-number"},i+1),el("div",{},el("div",{class:"stage-title"},el("strong",{},labels[s.stage||s.phase||s.name]||s.stage||s.phase||s.name||"处理阶段"),s.status||s.state?badge(runLabel(s.status||s.state),runTone(s.status||s.state)):null),el("p",{class:"tiny muted"},date(s.at_ms||s.started_at_ms)+(Number.isFinite((s.elapsed_ms??s.duration_ms))?` · ${s.elapsed_ms??s.duration_ms} ms`:"")),reason(s.reason_code),usage(s),typeof s.chat_verified==="boolean"?el("p",{class:"tiny muted"},"聊天页核对 · "+(s.chat_verified?"通过":"未通过")):null,typeof s.reply_verified==="boolean"?el("p",{class:"tiny muted"},"回复核对 · "+(s.reply_verified?"通过":"未通过")):null,s.command_id?el("span",{class:"mono muted"},"命令 "+s.command_id):null)))));
+    const body=el("div",{},el("div",{class:"detail-grid"},el("div",{},el("label",{},"Agent"),run.agent_name||"托管 Agent"),el("div",{},el("label",{},"结果"),runOutcome(run)),el("div",{},el("label",{},"开始时间"),date(run.started_at_ms)),el("div",{},el("label",{},"总耗时"),Number.isFinite(run.elapsed_ms)?`${run.elapsed_ms} ms`:"等待完成")),reason(run.reason_code),usage(run.usage),el("ol",{class:"stage-list"},stages.map((s,i)=>el("li",{},el("span",{class:"stage-number"},i+1),el("div",{},el("div",{class:"stage-title"},el("strong",{},labels[s.stage||s.phase||s.name]||s.stage||s.phase||s.name||"处理阶段"),s.status||s.state?badge(runLabel(s.status||s.state),runTone(s.status||s.state)):null),el("p",{class:"tiny muted"},date(s.at_ms||s.started_at_ms)+(Number.isFinite((s.elapsed_ms??s.duration_ms))?` · ${s.elapsed_ms??s.duration_ms} ms`:"")),reason(s.reason_code),usage(s),typeof s.chat_verified==="boolean"?el("p",{class:"tiny muted"},"聊天页核对 · "+(s.chat_verified?"通过":"未通过")):null,typeof s.reply_verified==="boolean"?el("p",{class:"tiny muted"},"回复核对 · "+(s.reply_verified?"通过":"未通过")):null,typeof s.perception_trustworthy==="boolean"?el("p",{class:"tiny muted"},"页面识别可信 · "+(s.perception_trustworthy?"是":"否")):null,typeof s.chat_title_present==="boolean"?el("p",{class:"tiny muted"},"聊天页名称 · "+(s.chat_title_present?"已读到":"未读到")):null,Number.isInteger(s.visible_line_count)&&s.visible_line_count>=0?el("p",{class:"tiny muted"},"可见文字行数 · "+s.visible_line_count):null,s.command_id?el("span",{class:"mono muted"},"命令 "+s.command_id):null)))));
     if(run.feedback)body.append(feedbackPanel(run.feedback));
     if(!stages.length)body.append(el("p",{class:"status-note"},"尚无阶段回执，请刷新运行记录查看；没有用推测步骤代替真实结果。"));
-    if(run.error)body.append(errorBox(new Error(typeof run.error==="string"?run.error:run.error.message||run.error.code)));
+    if(run.error)body.append(errorBox(new Error(typeof run.error==="string"?reasonWithCode(run.error):run.error.code?reasonWithCode(run.error.code):run.error.message||"任务未完成")));
     modal("托管运行阶段",body,true);
   }
   function inputUuid(){

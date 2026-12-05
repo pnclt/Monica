@@ -19,6 +19,59 @@ if not BASH and os.name == "nt":
 
 @unittest.skipUnless(BASH, "Bash required for shell/awk checks")
 class InspectionTests(unittest.TestCase):
+    def test_managed_metadata_projection_is_read_only_bounded_and_excludes_content(self):
+        source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
+        block=source.split("section 'Managed Agent allowlisted metadata only'",1)[1].split("section 'Service states'",1)[0]
+        query=block.split("<<'MANAGED_METADATA_SQL'\n",1)[1].split('\nMANAGED_METADATA_SQL',1)[0]
+        self.assertTrue(query.startswith('BEGIN READ ONLY;'));self.assertTrue(query.rstrip().endswith('ROLLBACK;'))
+        self.assertIn("statement_timeout = '2500ms'",query);self.assertIn("lock_timeout = '500ms'",query)
+        self.assertIn('FROM public.managed_agents a',query);self.assertIn('FROM public.managed_agent_runs',query)
+        self.assertIn('LIMIT 24',query);self.assertEqual(query.count('LIMIT 10'),2)
+        for field in ('account_id','agent_id','device_id','config_version','enabled','model_provider','model_transport','bot_identity_id','reason_code','notification_chat_check_failed','perception_trustworthy','chat_title_present','visible_line_count'):
+            self.assertIn(field,query)
+        for forbidden in ('role_prompt','model_secret','api_key','config_snapshot','feedback','notification_key','visible_text_lines','sender','raw','messages','.turns','SELECT *'):
+            self.assertNotIn(forbidden,query)
+        import re
+        self.assertIsNone(re.search(r'\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|GRANT|REVOKE|COPY|CALL|DO)\b',query,re.I))
+        self.assertIn('timeout 8s docker exec -i --user postgres monica-pg',block)
+        self.assertIn('psql -X -w -q -t -A --username monica_admin --dbname monica_relay',block)
+        self.assertIn('--set ON_ERROR_STOP=1 2>/dev/null',block)
+        for forbidden in ('config.json','password','PGPASSWORD','--env','cat /run/secrets'):
+            self.assertNotIn(forbidden,block.split("<<'MANAGED_METADATA_SQL'",1)[0].split('\n',3)[-1])
+
+    @unittest.skipUnless((Path('artifacts/phone-relay/dev/infra.json')).is_file(),'Local disposable PostgreSQL required')
+    def test_managed_metadata_sql_executes_and_excludes_synthetic_private_fields(self):
+        import json,uuid
+        import psycopg
+        from psycopg import sql
+        from psycopg.types.json import Jsonb
+        source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')
+        query=source.split("<<'MANAGED_METADATA_SQL'\n",1)[1].split('\nMANAGED_METADATA_SQL',1)[0]
+        schema='inspect_meta_'+uuid.uuid4().hex
+        dsn=json.loads(Path('artifacts/phone-relay/dev/infra.json').read_text())['database_url']
+        agent,identity,device,run=[str(uuid.uuid4()) for _ in range(4)]
+        with psycopg.connect(dsn,autocommit=True,connect_timeout=3) as connection:
+            connection.execute(sql.SQL('CREATE SCHEMA {}').format(sql.Identifier(schema)))
+            try:
+                connection.execute(sql.SQL('CREATE TABLE {}.managed_agents(account_id text,agent_id text,identity_id text,device_id text,enabled boolean,allow_reply boolean,updated_at_ms bigint,model jsonb,role_prompt text,model_secret text)').format(sql.Identifier(schema)))
+                connection.execute(sql.SQL('CREATE TABLE {}.managed_agent_runs(account_id text,run_id text,agent_id text,device_id text,config_version bigint,state text,reason_code text,started_at_ms bigint,finished_at_ms bigint,elapsed_ms bigint,stages jsonb,feedback jsonb)').format(sql.Identifier(schema)))
+                connection.execute(sql.SQL('INSERT INTO {}.managed_agents VALUES(%s,%s,%s,%s,true,true,1,%s,%s,%s)').format(sql.Identifier(schema)),('owner',agent,identity,device,Jsonb({'provider':'codex_bot','transport':'relay','model':'codex','bot_identity_id':identity,'api_key':'SYNTHETIC_PRIVATE_KEY'}),'SYNTHETIC_PRIVATE_ROLE','SYNTHETIC_PRIVATE_SECRET'))
+                stages=[{'stage':'notification_chat_check_failed','at_ms':100+i,'reason_code':'notification_message_unverified','perception_trustworthy':True,'chat_title_present':True,'visible_line_count':12,'text':'SYNTHETIC_PRIVATE_NOTICE'} for i in range(30)]
+                stages.append({'stage':'PRIVATE_STAGE','text':'SYNTHETIC_PRIVATE_NOTICE'})
+                connection.execute(sql.SQL('INSERT INTO {}.managed_agent_runs VALUES(%s,%s,%s,%s,1,%s,%s,100,200,100,%s,%s)').format(sql.Identifier(schema)),('owner',run,agent,device,'failed','notification_message_unverified',Jsonb(stages),Jsonb({'text':'SYNTHETIC_PRIVATE_FEEDBACK'})))
+                cursor=connection.execute(query.replace('public.managed_',schema+'.managed_'))
+                records=[]
+                while True:
+                    if cursor.description:records.extend(row[0] for row in cursor.fetchall())
+                    if not cursor.nextset():break
+                self.assertEqual(len(records),2);self.assertTrue(records[0]['enabled']);self.assertEqual(records[0]['model_ref'],'codex')
+                self.assertEqual(records[1]['agent_id'],agent);self.assertEqual(records[1]['device_id'],device);self.assertEqual(records[1]['reason_code'],'notification_message_unverified')
+                self.assertEqual(len(records[1]['stages']),24);self.assertEqual(records[1]['stages'][0]['at_ms'],106)
+                self.assertNotIn('SYNTHETIC_PRIVATE_',json.dumps(records))
+            finally:
+                connection.execute('ROLLBACK')
+                connection.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(schema)))
+
     def test_deploy_stage_whitelists_metadata_and_exact_docker_load_only(self):
         import json
         source=(HERE/'inspect-remote.sh').read_text(encoding='utf8')

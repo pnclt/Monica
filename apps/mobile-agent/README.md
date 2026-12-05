@@ -1,4 +1,4 @@
-# Monica 手机连接 App · 0.8.2
+# Monica 手机连接 App · 0.8.3
 
 手机端只负责通知采集、本地视觉与执行授权操作；任务规划、模型和调度由外部 Agent 负责。
 
@@ -24,7 +24,7 @@ python apps\mobile-agent\prepare_relay.py
 & apps\mobile-agent\build.ps1
 ```
 
-默认输出 `build/outputs/monica-mobile-agent-release.apk`，包名 `com.monica.agent`，versionCode 11 / versionName 0.8.2，不可调试。构建不安装、不卸载或清除手机数据。`-Debug`仅供开发，不用于消费者下载。
+默认输出 `build/outputs/monica-mobile-agent-release.apk`，包名 `com.monica.agent`，versionCode 12 / versionName 0.8.3，不可调试。构建不安装、不卸载或清除手机数据。`-Debug`仅供开发，不用于消费者下载。
 
 签名复用现已安装App的证书与私钥，`prepare_signing.ps1`将原签名身份导入私密 `build/private/product-signing.p12`，使用随机强密码和私密密码文件；证书DER指纹必须与原证书一致才继续。该目录被Git忽略；Windows设置仅当前用户访问。全新环境必须由所有者安全提供既有签名身份，不能通过生成新证书替代。产品消息签名密钥与APK签名完全独立。
 
@@ -161,6 +161,12 @@ Pixel 6 经 Wi-Fi 配对 ECS 后在线声明8项能力。独立原生记录 `83b
 同一绑定停止云连接后API确认为offline，重新启动后online，连接代次3→4；原微信通知在full events中仍仅1次，`gap=false`，重启前cursor和后续next cursor查询tail均0条，新租约capture成功。这是正常断开/重启的正向检查，未模拟丢ACK或公网离线期间新的真实微信消息。
 
 最后由ECS打开执行器首页并capture成功，手机保持在线；验收租约已释放。8种声明命令均已走公网执行。本机开发Relay已停，ADB仅用于UI配置、准备测试页、读取私密证据及自有fixture停止刺激，不执行被测网络操作；USB仍连接，没有通过执行器发送微信消息。长时运行、物理拔线公网、第二台真机、云端worker/调度与页面规则远程导入仍需后续验证或实现。
+
+## 0.8.3 空输入框占位证据
+
+对“可按住转文字”不按字符串全局删除：仅当它是单条OCR输入行，位于实际voice/emoji锚点之间居中、同行add图标高分存在、无OCR发送按钮，且暗色输入区像素确为低对比中性灰字时，才移入`composer.placeholder`并将草稿text置空。亮色或左对齐的同文、存在发送按钮、缺图标或像素证据、其它主题等均保留草稿保护；原生输入前仍独立读回现有内容，不覆盖意外草稿。
+
+`test_composer.ps1 -FixtureRoot <private fixture directory>`读取SHA匹配的真实PNG/原生OCR作占位阳性，测试同文发送按钮、亮色、左对齐、低分add、无像素和包含提示词的草稿阴性。只输出计数，私密聊天图文不进源码或APK。阴性为对抗构造，不能冒称真实已输入同文草稿；后者需手机实机回归。
 
 ## 0.8 系统投屏（0.8.2起为高级可选模式）与聊天输入行
 

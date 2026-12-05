@@ -181,7 +181,7 @@ class ManagedAgents:
             return {"items":[{key:row[key] for key in keys} for row in rows],"next_cursor":str(rows[-1]["started_at_ms"]) if more else None}
 
     def stage(self,run_id,stage,**fields):
-        allowed={"command_id","name","status","reason_code","elapsed_ms","prompt_tokens","completion_tokens","total_tokens","input_verified","chat_verified","reply_verified","action","context_turns","context_chars","identity_source","history_source","context_stored","app_backgrounded"}
+        allowed={"command_id","name","status","reason_code","elapsed_ms","prompt_tokens","completion_tokens","total_tokens","input_verified","chat_verified","reply_verified","action","context_turns","context_chars","identity_source","history_source","context_stored","app_backgrounded","perception_trustworthy","chat_title_present","visible_line_count"}
         value={"stage":stage,"at_ms":now_ms(),**{key:item for key,item in fields.items() if key in allowed}}
         with self.db.connect() as c:c.execute("UPDATE managed_agent_runs SET stages=stages||%s WHERE run_id=%s",(Jsonb([value]),run_id))
 

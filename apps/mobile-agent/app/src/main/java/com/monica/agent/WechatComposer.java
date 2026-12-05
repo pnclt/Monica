@@ -3,6 +3,12 @@ import org.json.*;
 
 /** Composer evidence comes only from OCR boxes in the actual voice/emoji row. No click coordinates are invented. */
 final class WechatComposer {
+    static boolean needsPlaceholderEvidence(JSONArray lines) throws Exception { for(int i=0;i<lines.length();i++)if(ComposerPlaceholderEvidence.knownHint(lines.getJSONObject(i).getString("text")))return true;return false; }
+    static JSONObject extract(JSONArray lines,JSONArray voice,JSONArray emoji,boolean includeText,JSONObject anchors,byte[] bgr,int w,int h) throws Exception {
+        JSONObject composer=extract(lines,voice,emoji,includeText);
+        if(includeText) { JSONObject hint=ComposerPlaceholderEvidence.inspect(composer,voice,emoji,anchors,bgr,w,h);if(hint!=null)composer.put("placeholder",hint).put("text","").put("text_lines",new JSONArray()).put("text_evidence","visual_placeholder_excluded"); }
+        return composer;
+    }
     static JSONObject extract(JSONArray lines,JSONArray voice,JSONArray emoji,boolean includeText) throws Exception {
         double row=(voice.getDouble(1)+voice.getDouble(3))/2,half=Math.max(voice.getDouble(3)-voice.getDouble(1),emoji.getDouble(3)-emoji.getDouble(1));
         JSONArray textLines=new JSONArray();JSONObject send=null;int sends=0;StringBuilder text=new StringBuilder();

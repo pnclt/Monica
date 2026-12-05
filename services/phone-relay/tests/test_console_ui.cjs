@@ -25,11 +25,11 @@ function fixture({existing=null,agents=null,api=null}={}){
     btn:(label,fn,kind="",props={})=>{const button=new Element("button",{class:kind,...props},label);button.addEventListener("click",fn);return button;},
     currentPhones:()=>state.devices,appName:p=>p,agentId:a=>a?.agent_id||a?.id,
     modal:(_,body)=>{context.form=body;},closeModal:()=>{closed=true;},load:async()=>{loaded++;},toast:s=>toasts.push(s),
-    errorBox:e=>new Element("error",{},e.message),badge:(label,tone)=>new Element("badge",{tone},label),runLabel:s=>s||"waiting",
+    errorBox:e=>new Element("error",{},e.message),badge:(label,tone)=>new Element("badge",{tone},label),runLabel:s=>s||"waiting",runTone:s=>s==="failed"?"bad":"",date:value=>"TIME "+value,notificationSummary:()=>"Synthetic notifications",
     api:async(url,body,method)=>{calls.push({url,body:body===undefined?undefined:JSON.parse(JSON.stringify(body)),method:method||(body===undefined?"GET":"POST")});if(api)return api(url,body,method,calls);if(url.endsWith("/enabled"))return {agent:{agent_id:existing?.agent_id||"created-agent",enabled:body.enabled}};return {agent_id:existing?.agent_id||"created-agent",enabled:false};}
   };
   vm.createContext(context);
-  vm.runInContext(section("  function codexBotCandidates(","  function reasonText(")+section("  function feedbackStatus(","  const agentId=")+section("  function managedEditor(","  function agentRunsPanel("),context);
+  vm.runInContext(section("  const errors =","  function el(")+section("  function codexBotCandidates(","  function reasonText(")+section("  function reasonText(","  function notificationSummary(")+section("  function triggerSummary(","  function feedbackStatus(")+section("  function feedbackStatus(","  const agentId=")+section("  function managedCard(","  function managedEditor(")+section("  function managedEditor(","  function agentRunsPanel(")+section("  function runDetail(","  function inputUuid("),context);
   context.managedEditor(existing);
   if(!existing){ids["managed-name"].value="Synthetic Assistant";ids["managed-role"].value="Only synthetic tests";}
   const primary=()=>nodes.find(n=>n.tag==="button"&&n.type==="submit"&&n.class==="primary");
@@ -54,5 +54,16 @@ let passed=0;async function check(name,fn){await fn();passed++;console.log("PASS
   await check("Bot grants enforce phone, package and optional screen boundaries",()=>{const f=fixture({agents:[{identity_id:"reader",managed:false,grants:[{device_id:"synthetic-phone",packages:["com.tencent.mm"],capabilities:["events.read"]}]},{identity_id:"managed",managed:true,grants:[{device_id:"synthetic-phone",packages:["com.tencent.mm"],capabilities:["events.read","screen.read"]}]}]});assert.equal(f.context.codexBotCandidates("synthetic-phone",["com.tencent.mm"],false).length,1);assert.equal(f.context.codexBotCandidates("synthetic-phone",["com.tencent.mm"],true).length,0);assert.equal(f.context.codexBotCandidates("synthetic-phone",["other.app"],false).length,0);});
   await check("only sent and verified feedback can claim a verified reply",()=>{const f=fixture();assert.equal(f.context.feedbackStatus({sent:true,verified:true}).label,"回复已发送并核实");assert.equal(f.context.feedbackStatus({sent:true}).label,"发送结果待核实");assert.equal(f.context.feedbackStatus({sent:false,verified:true}).label,"仅保存反馈，未发送");const text=f.context.feedbackPanel({source:"model",text:"Synthetic answer",sent:false}).textContent;assert.match(text,/未发送/);assert.doesNotMatch(text,/回复已发送/);assert.equal(f.context.runOutcome({state:"failed",feedback:{source:"model",sent:true,verified:true}}),"failed");});
   await check("ordinary capture hints retain old advanced OS-consent compatibility",()=>{assert.match(source,/普通画面无需每次确认投屏/);assert.match(source,/旧版手机或高级投屏/);assert.match(source,/权限被撤回时需在手机重新开启/);assert.doesNotMatch(source,/请在手机上开启投屏权限。/);});
+  await check("legacy and granular chat failures show Chinese reasons and searchable codes on cards and run details",()=>{const cases=[
+    ["notification_chat_unverified",/聊天页面、聊天对象或通知正文/],
+    ["chat_wrong_app",/当前前台不是微信/],
+    ["chat_page_unrecognized",/未识别为微信聊天页/],
+    ["chat_page_untrusted",/页面识别结果不够可靠/],
+    ["chat_title_missing",/没有读到聊天页顶部的名称/],
+    ["chat_title_mismatch",/聊天页名称与通知中的聊天对象不一致/],
+    ["notification_message_not_visible",/没有核实到这条通知的正文/]
+  ];for(const [code,meaning] of cases){const f=fixture();const last={state:"failed",reason_code:code,started_at_ms:123};const card=f.context.managedCard({...draft,enabled:true,model_configured:true,last_error:code,last_run:last}).textContent;assert.match(card,meaning);assert.ok(card.includes(code));f.context.runDetail({...last,stages:[{stage:"observe",reason_code:code,status:"failed"}],error:{code}});const details=f.text();assert.match(details,meaning);assert.ok(details.split(code).length>=4,"Run, stage and error retain the technical code");}});
+  await check("existing draft explanation is clear and remains traceable",()=>{const f=fixture();const message=f.context.reasonWithCode("existing_draft");assert.match(message,/已有未发送的草稿/);assert.match(message,/未覆盖，也未发送回复/);assert.match(message,/existing_draft/);assert.equal(f.context.reasonWithCode("future_failure_code"),"future_failure_code");});
+  await check("chat verification stage shows only bounded diagnostic metadata",()=>{const f=fixture();f.context.runDetail({state:"failed",reason_code:"chat_wrong_app",stages:[{stage:"notification_chat_check_failed",reason_code:"chat_wrong_app",chat_verified:false,perception_trustworthy:false,chat_title_present:false,visible_line_count:3,text:"SYNTHETIC_PRIVATE_CONTENT_NOT_TO_RENDER"}]});const details=f.text();assert.match(details,/通知与聊天页面核验未通过/);assert.match(details,/当前前台不是微信/);assert.match(details,/chat_wrong_app/);assert.match(details,/聊天页核对 · 未通过/);assert.match(details,/页面识别可信 · 否/);assert.match(details,/聊天页名称 · 未读到/);assert.match(details,/可见文字行数 · 3/);assert.doesNotMatch(details,/SYNTHETIC_PRIVATE_CONTENT_NOT_TO_RENDER/);});
   console.log("Console UI regressions "+passed+" passed.");
 })().catch(error=>{console.error(error);process.exitCode=1;});

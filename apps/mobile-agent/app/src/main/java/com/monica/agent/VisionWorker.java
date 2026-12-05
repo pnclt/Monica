@@ -143,7 +143,7 @@ final class VisionWorker {
             if(composerIcons!=null&&("wechat.chat".equals(page)||match.optBoolean("chat_composer_candidate"))&&(content||match.optBoolean("chat_composer_candidate"))) {
                 JSONArray voice=composerIcons.getJSONObject("voice").getJSONArray("bounds"),emoji=composerIcons.getJSONObject("emoji").getJSONArray("bounds");
                 double top=Math.min(voice.getDouble(1),emoji.getDouble(1))-h*.012,bottom=Math.max(voice.getDouble(3),emoji.getDouble(3))+h*.012;
-                composerRead=read(bgr,region(w,h,voice.getDouble(2),top,w,bottom),"chat_composer");composer=WechatComposer.extract(composerRead.getJSONArray("lines"),voice,emoji,content);
+                composerRead=read(bgr,region(w,h,voice.getDouble(2),top,w,bottom),"chat_composer");JSONArray composerLines=composerRead.getJSONArray("lines");byte[] composerPixels=null;if(content&&WechatComposer.needsPlaceholderEvidence(composerLines)) { composerPixels=new byte[(int)(bgr.total()*bgr.channels())];bgr.get(0,0,composerPixels); }composer=WechatComposer.extract(composerLines,voice,emoji,content,composerIcons,composerPixels,w,h);
                 if(match.optBoolean("chat_composer_candidate")&&!composer.isNull("send_button")) { page="wechat.chat";match.put("page",page);match.put("composer_action_source","ocr_send_button"); }
             }
             result.put("page",page);result.put("match",match);

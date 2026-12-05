@@ -263,7 +263,7 @@ class ManagedTests(unittest.TestCase):
         # Synthetic native executor receipts through the real PostgreSQL queue.
         # Signed WebSocket ingestion is separately exercised below.
         with ModelFixture([{"action":"reply","text":"Synthetic reply"}]) as server:
-            agent=self.manager.save(self.user,self.body(server.model,True));self.manager.set_enabled(self.user,agent["agent_id"],True);self.event()
+            agent=self.manager.save(self.user,self.body(server.model,True));self.manager.set_enabled(self.user,agent["agent_id"],True);self.event('[4条]Synthetic person: Synthetic incoming task')
             clicks=[];draft="";sent=False
             def observation():
                 return {"frame":{"frame_id":str(uuid.uuid4()),"sha256":"a"*64,"package":"com.tencent.mm","width":1000,"height":2000},"execution_epoch":1,"perception":{"page":"wechat.chat","trustworthy":True,"chat_title":"Synthetic person","visible_text_lines":[{"text":"Synthetic incoming task","bounds":[100,200,700,300]}],"composer":{"text":draft,"input_bounds":[100,1800,700,1900],"send_button":{"text":"发送","bounds":[820,1800,980,1900],"confidence":.99}},"outgoing_messages":[{"text":"Synthetic reply","direction":"outgoing","evidence":"green_bubble"}] if sent else []}}

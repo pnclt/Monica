@@ -403,6 +403,72 @@ except Exception as error:
     fi
 fi
 
+section 'Managed Agent allowlisted metadata only'
+# Use the existing container-local administrative socket, never a password,
+# config file, application token, notification payload or model credential.
+if command -v docker >/dev/null 2>&1; then
+    if timeout 8s docker exec -i --user postgres monica-pg \
+        psql -X -w -q -t -A --username monica_admin --dbname monica_relay \
+        --set ON_ERROR_STOP=1 2>/dev/null <<'MANAGED_METADATA_SQL'
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '2500ms';
+SET LOCAL lock_timeout = '500ms';
+SET LOCAL search_path = pg_catalog, public;
+SELECT json_build_object(
+ 'kind','managed_agent',
+ 'account_id',CASE WHEN a.account_id ~ '^[A-Za-z0-9_.-]{1,96}$' THEN a.account_id END,
+ 'agent_id',CASE WHEN a.agent_id ~ '^[a-f0-9-]{36}$' THEN a.agent_id END,
+ 'identity_id',CASE WHEN a.identity_id ~ '^[a-f0-9-]{36}$' THEN a.identity_id END,
+ 'device_id',CASE WHEN a.device_id ~ '^[A-Za-z0-9_.-]{1,96}$' THEN a.device_id END,
+ 'enabled',a.enabled,'allow_reply',a.allow_reply,'config_version',a.updated_at_ms,
+ 'model_provider',CASE WHEN a.model->>'provider' IN ('openai_compatible','qwen_native','codex_bot') THEN a.model->>'provider' END,
+ 'model_transport',CASE WHEN COALESCE(a.model->>'transport','http') IN ('http','relay') THEN COALESCE(a.model->>'transport','http') END,
+ 'model_ref',CASE WHEN a.model->>'model' ~ '^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$' AND a.model->>'model' !~ '^(sk-|sk_|token_|setup_|invite_)' THEN a.model->>'model' END,
+ 'bot_identity_id',CASE WHEN a.model->>'bot_identity_id' ~ '^[a-f0-9-]{36}$' THEN a.model->>'bot_identity_id' END)
+FROM public.managed_agents a ORDER BY a.updated_at_ms DESC,a.agent_id LIMIT 10;
+SELECT json_build_object(
+ 'kind','managed_run',
+ 'account_id',CASE WHEN r.account_id ~ '^[A-Za-z0-9_.-]{1,96}$' THEN r.account_id END,
+ 'run_id',CASE WHEN r.run_id ~ '^[a-f0-9-]{36}$' THEN r.run_id END,
+ 'agent_id',CASE WHEN r.agent_id ~ '^[a-f0-9-]{36}$' THEN r.agent_id END,
+ 'device_id',CASE WHEN r.device_id ~ '^[A-Za-z0-9_.-]{1,96}$' THEN r.device_id END,
+ 'config_version',r.config_version,
+ 'state',CASE WHEN r.state IN ('running','completed','skipped','failed','unknown','cancelled') THEN r.state END,
+ 'reason_code',CASE WHEN r.reason_code ~ '^[a-z0-9_]{1,64}$' THEN r.reason_code END,
+ 'started_at_ms',r.started_at_ms,'finished_at_ms',r.finished_at_ms,'elapsed_ms',r.elapsed_ms,
+ 'stages',COALESCE((SELECT json_agg(json_build_object(
+    'stage',s.value->>'stage',
+    'at_ms',CASE WHEN s.value->>'at_ms' ~ '^[0-9]{1,16}$' THEN (s.value->>'at_ms')::bigint END,
+    'command_id',CASE WHEN s.value->>'command_id' ~ '^[a-f0-9-]{36}$' THEN s.value->>'command_id' END,
+    'name',CASE WHEN s.value->>'name' IN ('capture','observe','notification.open','tap','swipe','back','input_text','app.open','app.background') THEN s.value->>'name' END,
+    'status',CASE WHEN s.value->>'status' IN ('accepted','prepared','dispatched','executed','failed','expired','cancelled','unknown') THEN s.value->>'status' END,
+    'reason_code',CASE WHEN s.value->>'reason_code' ~ '^[a-z0-9_]{1,64}$' THEN s.value->>'reason_code' END,
+    'elapsed_ms',CASE WHEN s.value->>'elapsed_ms' ~ '^[0-9]{1,10}$' THEN (s.value->>'elapsed_ms')::bigint END,
+    'chat_verified',CASE WHEN jsonb_typeof(s.value->'chat_verified')='boolean' THEN s.value->'chat_verified' END,
+    'perception_trustworthy',CASE WHEN jsonb_typeof(s.value->'perception_trustworthy')='boolean' THEN s.value->'perception_trustworthy' END,
+    'chat_title_present',CASE WHEN jsonb_typeof(s.value->'chat_title_present')='boolean' THEN s.value->'chat_title_present' END,
+    'visible_line_count',CASE WHEN s.value->>'visible_line_count' ~ '^[0-9]{1,5}$' THEN (s.value->>'visible_line_count')::integer END,
+    'reply_verified',CASE WHEN jsonb_typeof(s.value->'reply_verified')='boolean' THEN s.value->'reply_verified' END,
+    'app_backgrounded',CASE WHEN jsonb_typeof(s.value->'app_backgrounded')='boolean' THEN s.value->'app_backgrounded' END,
+    'context_turns',CASE WHEN s.value->>'context_turns' ~ '^[0-9]{1,2}$' THEN (s.value->>'context_turns')::integer END,
+    'history_source',CASE WHEN s.value->>'history_source' IN ('verified_turns','visible_chat_only','identity_ambiguous','none') THEN s.value->>'history_source' END
+  ) ORDER BY s.ordinality) FROM (
+    SELECT stage.value,stage.ordinality
+    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.stages)='array' THEN r.stages ELSE '[]'::jsonb END) WITH ORDINALITY AS stage(value,ordinality)
+    WHERE stage.value->>'stage' IN ('notification_claimed','notification_chat_verified','notification_chat_check_failed','context_identity_ambiguous','context_loaded','model_request','waiting_bot','model_response','command_prepared','command_receipt','send_attempt','reply_effect_verified','context_saved','context_save_failed','app_background_completed','app_background_unsupported','app_background_failed')
+    ORDER BY stage.ordinality DESC LIMIT 24
+  ) s),'[]'::json))
+FROM (SELECT account_id,run_id,agent_id,device_id,config_version,state,reason_code,started_at_ms,finished_at_ms,elapsed_ms,stages
+      FROM public.managed_agent_runs ORDER BY started_at_ms DESC,run_id DESC LIMIT 10) r;
+ROLLBACK;
+MANAGED_METADATA_SQL
+    then
+        printf '%s\n' 'managed_metadata_query_ok=True read_only=True max_agents=10 max_runs=10 max_stages_per_run=24'
+    else
+        printf '%s\n' 'managed_metadata_query_ok=False read_only=True diagnostics_suppressed=True'
+    fi
+fi
+
 section 'Service states'
 if command -v systemctl >/dev/null 2>&1; then
     for service in nginx postgresql docker ssh sshd; do
