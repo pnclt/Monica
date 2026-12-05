@@ -19,9 +19,9 @@
 
 ## 网页实时接管
 
-手机使用 Android MediaProjection、ImageReader 和 JPEG 编码持续生成画面，经既有每帧 RSA 验签的 WebSocket 上行。网页通过经过登录验证的 JPEG 请求显示最新帧。默认上限 720 像素宽、8 fps；这是本项目的远程投屏控制通道，不等同于复用 scrcpy 的 ADB server 或 H.264 协议。实际帧率/带宽/延迟以真机验收为准。
+从 0.8.2 起，普通画面默认复用已开启的无障碍截图能力，经既有每帧 RSA 验签的 WebSocket 上行；不依赖每次确认的系统投屏。截图单飞、至少间隔 600ms，并为操作命令让路，目标约 1–2 fps，实际以真机验收为准。网页通过登录保护的 JPEG 请求显示最新帧，宽度上限 720 像素。系统 MediaProjection/ImageReader 保留为手机端主动选择的高级模式，上限 8 fps。两种方式均为本项目的远程控制通道，不复用 scrcpy 的 ADB server/H.264 协议。
 
-MediaProjection 必须由用户在手机上通过系统授权。连接停止、撤权、锁屏、租约过期和不允许的前台页面都会停止画面；Android 的授权 token 不可跨新的采集会话复用。画面只在服务器内存中保留最新一张，不逐帧落库或建立无界缓冲。
+配对、无障碍、通知、输入法及 Agent 的范围在首次设置后保存，日常重连不再次授权。系统撤销权限时需恢复；高级 MediaProjection 仍必须由用户通过系统会话授权，不能复用旧 token 绕过确认。连接停止、撤权、锁屏、租约过期或不允许的前台页面都会停止画面，但不清除已保存的绑定与范围。画面只保留最新一张，不逐帧落库或建立无界缓冲。
 
 网页获取独占短租约，定期续约，退出时释放。点击/滑动/输入/返回使用普通手机命令，而非另开绕过权限的裸控制口：检查浏览器显示的帧序号与新鲜度，再获取原生截图作为动作证据，由原有手机守卫检查前台、页面连续性、输入焦点/草稿和 epoch。输入 ID 在调用手机前落库，重复请求只查询原动作，不重复点击。图像已按当前方向输出，网页按图像真实显示区域映射归一化坐标，拒绝黑边和方向切换后的旧动作。
 
@@ -51,4 +51,12 @@ Codex Bot 运行官方 Codex CLI，使用完整消息上下文产生 JSON，手�
 
 安装包：0.8.1，31,558,669 字节，SHA-256 `1f0a38146c2f772ab8d498cbe9134bb8622f3e42b4e4d53bdf001cd9ab3329fa`。本机 Bot 已恢复启动，但电脑离线或 CLI 登录失效时仍无法推理；常驻运行需要常在线主机独立登录。当前没有启用生产微信自动回复，整个目标仍未验收完成。用户确认与手机解锁后继续真实消息验收，不补发历史通知。
 
-依据：[Android MediaProjection](https://developer.android.com/media/grow/media-projection)、[千问文本生成](https://www.alibabacloud.com/help/en/model-studio/text-generation)、[Codex 非交互模式](https://learn.chatgpt.com/docs/non-interactive-mode)。
+### 0.8.2 连续聊天改动（2026-12-05，待生产真机验收）
+
+控制台新增一次“保存并启用”，仅保存草稿会明确保持关闭；启用失败后重试使用同一 Agent ID。发送成功保存真实回复及 `sent/verified` 标记，然后通过受目标帧和租约约束的 `app.background` 返回桌面，避免微信停在前台导致下一条消息不生成系统通知。模型、身份、范围和失败均有运行记录，不能将仅写入工作台的 feedback 当作微信已发送。
+
+同一会话最多保存 8 轮、12k 字符、24 小时已验证往返，最多 128 个会话；按账户、Agent、手机、App、会话和配置版本隔离。仅强 shortcut/conversation ID 或私聊 sender key 可以复用持久历史。微信未提供可靠身份时，使用当前已核实聊天页的完整可见 OCR，不凭显示名称合并不同联系人。配置更改/停用清除该 Agent 的短期历史，未知发送不进入已回复历史，也不重发。
+
+代码验证：相关服务端 40 项、后台命令权限及重连 2 项、Skill 客户端 23 项、控制台 12 项通过；Android host/编译/同签名与私密资源扫描通过。真实微信接收、模型回答、实际发送、下一条消息处理及普通画面重连无需弹框仍须在生产验证，不用这些软件测试替代。
+
+依据：[Android 无障碍截图](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#takeScreenshot(int,%20java.util.concurrent.Executor,%20android.accessibilityservice.AccessibilityService.TakeScreenshotCallback))、[Android MediaProjection](https://developer.android.com/media/grow/media-projection)、[千问文本生成](https://www.alibabacloud.com/help/en/model-studio/text-generation)、[Codex 非交互模式](https://learn.chatgpt.com/docs/non-interactive-mode)。

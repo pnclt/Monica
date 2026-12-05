@@ -74,6 +74,7 @@ public final class NotificationCaptureService extends NotificationListenerServic
             event.put("notification_key", sbn.getKey());
             event.put("notification_id", sbn.getId());
             event.put("tag", sbn.getTag() == null ? JSONObject.NULL : sbn.getTag());
+            String shortcut=notification.getShortcutId();if(shortcut!=null&&!shortcut.isEmpty())event.put("shortcut_id",shortcut);
             event.put("posted_at_ms", sbn.getPostTime());
             event.put("notification_when_ms", notification.when);
             event.put("user_handle", sbn.getUser().toString());
@@ -144,6 +145,7 @@ public final class NotificationCaptureService extends NotificationListenerServic
                 item.put("text", limit(message.getText()));
                 item.put("timestamp_ms", message.getTimestamp());
                 item.put("sender", limit(message.getSender()));
+                android.app.Person sender=message.getSenderPerson();if(sender!=null&&sender.getKey()!=null&&!sender.getKey().isEmpty())item.put("sender_key",sender.getKey());
                 array.put(item);
             }
             event.put("messages", array);

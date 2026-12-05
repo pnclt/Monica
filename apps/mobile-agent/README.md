@@ -1,8 +1,12 @@
-# Monica 手机连接 App · 0.8.1
+# Monica 手机连接 App · 0.8.2
 
 手机端只负责通知采集、本地视觉与执行授权操作；任务规划、模型和调度由外部 Agent 负责。
 
 从控制台添加手机，扫描二维码或粘贴 MONICA2 连接码，再按首页引导开启手机控制、通知访问和中文输入。首页显示连接状态、暂停/恢复、本机授权 App 与真实近期操作；视觉库、原生回归和手动控制入口保留在“高级”。不需要电脑、ADB或手机入站端口。
+
+0.8.2默认网页画面使用既有无障碍截图能力：首次开启手机控制后，日常连接、截图、点击和中文输入无需再次确认。SDK30+按约600ms采样，目标约1–2fps，受命令优先级和实际截图耗时影响；操作开始、停止、失联、租约过期或窗口越界会丢弃迟到回调。不会绕过锁屏、系统安全截图限制或无障碍权限。高级中的MediaProjection保留为用户明确选择的模式，其逐次系统确认仍遵守Android要求。
+
+新增`app.background`与返回操作使用同等新鲜帧前置条件及`ui.control`租约；仅执行一次系统HOME，核验实际默认Launcher前台后才返回`app_backgrounded:true`，不读取桌面画面。已提交但无法核验返回unknown，不自动重试。通知额外提供真实非空`shortcut_id`和MessagingStyle的`messages[].sender_key`；缺失时不虚构会话身份，群成员key不等于群会话ID。
 
 当前支持 RSA3072 Android Keystore 非导出设备密钥、固定服务端 SPKI 身份、RSA-OAEP SHA256/MGF1-SHA256 邀请注册、RS256 REST 请求与响应验签、WebSocket 101 和所有文本帧验签、channel/replay 防护。没有 bearer/token 认证回退。注册回复丢失时，用户使用同一码重试会复用加密保存的注册原始字节与手机密钥；不会自动重试原生操作。
 
@@ -20,7 +24,7 @@ python apps\mobile-agent\prepare_relay.py
 & apps\mobile-agent\build.ps1
 ```
 
-默认输出 `build/outputs/monica-mobile-agent-release.apk`，包名 `com.monica.agent`，versionCode 10 / versionName 0.8.1，不可调试。构建不安装、不卸载或清除手机数据。`-Debug`仅供开发，不用于消费者下载。
+默认输出 `build/outputs/monica-mobile-agent-release.apk`，包名 `com.monica.agent`，versionCode 11 / versionName 0.8.2，不可调试。构建不安装、不卸载或清除手机数据。`-Debug`仅供开发，不用于消费者下载。
 
 签名复用现已安装App的证书与私钥，`prepare_signing.ps1`将原签名身份导入私密 `build/private/product-signing.p12`，使用随机强密码和私密密码文件；证书DER指纹必须与原证书一致才继续。该目录被Git忽略；Windows设置仅当前用户访问。全新环境必须由所有者安全提供既有签名身份，不能通过生成新证书替代。产品消息签名密钥与APK签名完全独立。
 
@@ -158,9 +162,9 @@ Pixel 6 经 Wi-Fi 配对 ECS 后在线声明8项能力。独立原生记录 `83b
 
 最后由ECS打开执行器首页并capture成功，手机保持在线；验收租约已释放。8种声明命令均已走公网执行。本机开发Relay已停，ADB仅用于UI配置、准备测试页、读取私密证据及自有fixture停止刺激，不执行被测网络操作；USB仍连接，没有通过执行器发送微信消息。长时运行、物理拔线公网、第二台真机、云端worker/调度与页面规则远程导入仍需后续验证或实现。
 
-## 0.8 实时投屏与聊天输入行
+## 0.8 系统投屏（0.8.2起为高级可选模式）与聊天输入行
 
-手机首页新增“开启实时投屏”，通过Android系统MediaProjection整屏授权和独立mediaProjection前台服务持续接收ImageReader画面，JPEG目标上限8fps、宽度720px、quality65。它不是定时调用截图API。画面仅在内存编码，不保存为本机截图文件；最新帧替换待发旧帧，控制回执优先，网络拥塞时主动丢帧，实际帧率取决于画面更新、编码/签名和网络。
+高级中的“系统投屏”通过Android系统MediaProjection整屏授权和独立mediaProjection前台服务持续接收ImageReader画面，JPEG目标上限8fps、宽度720px、quality65。此模式与0.8.2默认无障碍截图流区分；默认无需开启它。画面仅在内存编码，不保存为本机截图文件；最新帧替换待发旧帧，控制回执优先，网络拥塞时主动丢帧，实际帧率取决于画面更新、编码/签名和网络。
 
 网页先按普通命令建立租约和capture，再通过已签名WS申请screen_start；手机未授权时报告permission_required。授权后可在原会话重试，不复用系统授权token。same-stream续期只延长未过期expiry，不新建Projection。每次终止/失联、锁屏、暂停、撤销或结束会销毁Projection，需要用户再次系统授权。前台通知和手机均可停止。只支持整屏投屏；捕获区域与native整屏尺寸不一致则拒绝，旋转使用同VirtualDisplay.resize/setSurface，JPEG已是当前方向，不需浏览器二次旋转。
 

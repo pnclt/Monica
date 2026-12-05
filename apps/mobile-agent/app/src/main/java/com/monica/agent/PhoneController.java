@@ -17,6 +17,7 @@ import java.util.UUID;
 
 /** In-process controller. No shell, network endpoint, instrumentation or host callback. */
 final class PhoneController {
+    static final ScreenshotPolicy SCREENSHOTS=new ScreenshotPolicy();
     private static final NativeOperationGate NATIVE_OPERATIONS=new NativeOperationGate();
     static boolean nativeOperationPending() { return NATIVE_OPERATIONS.busy(); }
     static long beginNativeInput() { return NATIVE_OPERATIONS.begin(); }
@@ -110,13 +111,15 @@ final class PhoneController {
         try { guard();if(busy)throw new IllegalStateException("控制器正在执行另一个操作"); }
         catch(Exception e) { callback.failure(e.getMessage());return; }
         busy=true;int token=generation;final RunRecord captureRecord=record;final String capturePackage=scope;
-        long delay=Math.max(0,500-(SystemClock.elapsedRealtime()-lastCapture));
-        service.handler.postDelayed(()->{
+        long delay=SCREENSHOTS.delay(SystemClock.uptimeMillis());
+        service.handler.postDelayed(new Runnable() { public void run() {
             try { guard();if(token!=generation)throw new IllegalStateException("控制会话已停止"); }
             catch(Exception e) { if(token==generation)busy=false;callback.failure(e.getMessage());return; }
+            final long screenshotTicket=SCREENSHOTS.acquire(SystemClock.uptimeMillis());if(screenshotTicket==0) { service.handler.postDelayed(this,Math.max(1,SCREENSHOTS.delay(SystemClock.uptimeMillis())));return; }
             long start=SystemClock.elapsedRealtime();lastCapture=start;
             try { service.takeScreenshot(Display.DEFAULT_DISPLAY,service.getMainExecutor(),new AccessibilityService.TakeScreenshotCallback() {
                 @Override public void onSuccess(AccessibilityService.ScreenshotResult result) {
+                    SCREENSHOTS.settle(screenshotTicket);
                     if(token!=generation) { result.getHardwareBuffer().close();return; }
                     Bitmap software=null;
                     try {
@@ -146,9 +149,9 @@ final class PhoneController {
                         } catch(Exception error) { service.handler.post(()->{bitmap.recycle();if(token==generation) {busy=false;callback.failure(error.toString());}}); }
                     }); }catch(java.util.concurrent.RejectedExecutionException error) { bitmap.recycle();if(token==generation) {busy=false;callback.failure("截图服务已停止");} }
                 }
-                @Override public void onFailure(int error) { if(token==generation) {busy=false;callback.failure("系统截图失败，错误码="+error);} }
-            }); } catch(Exception error) { if(token==generation) {busy=false;callback.failure(error.getMessage());} }
-        },delay);
+                @Override public void onFailure(int error) { SCREENSHOTS.settle(screenshotTicket);if(token==generation) {busy=false;callback.failure("系统截图失败，错误码="+error);} }
+            }); } catch(Exception error) { SCREENSHOTS.settle(screenshotTicket);if(token==generation) {busy=false;callback.failure(error.getMessage());} }
+        } },delay);
     }
     void tap(Frame frame,float x,float y,Result<JSONObject> callback) {
         try { frameGuard(frame,x,y);gesture(frame,new float[]{x,y},MobiGestures.click(x,y),"tap",callback); }
@@ -161,6 +164,27 @@ final class PhoneController {
             if(!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))throw new IllegalStateException("系统未接受返回操作");
             emit("action_dispatched",Json.obj("operation_id",id,"kind","back"));
             callback.success(Json.obj("operation_id",id,"submitted",true,"effect_verified",false));
+        }catch(Exception error) { callback.failure(error.getMessage()); }
+    }
+    void background(Frame frame,Result<JSONObject> callback) {
+        try {
+            frameGuard(frame);if(busy)throw new IllegalStateException("Controller busy");
+            if(streamWindowState(scope)!=StreamWindowPolicy.State.SAFE)throw new IllegalStateException("Foreground windows cannot be safely confirmed");
+            android.content.Intent home=new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME);
+            android.content.pm.ResolveInfo resolved=service.getPackageManager().resolveActivity(home,android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            final String launcher=resolved==null||resolved.activityInfo==null?null:resolved.activityInfo.packageName;
+            if(launcher==null||"android".equals(launcher)||launcher.equals(scope))throw new IllegalStateException("Default launcher cannot be verified");
+            final String target=scope,id=UUID.randomUUID().toString();final int token=generation;final long limit=SystemClock.elapsedRealtime()+2000;
+            emit("action_prepared",Json.obj("operation_id",id,"kind","app.background","frame_id",frame.id));
+            if(!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))throw new IllegalStateException("System rejected HOME");
+            emit("action_dispatched",Json.obj("operation_id",id,"kind","app.background"));
+            service.handler.postDelayed(new Runnable() { public void run() {
+                if(token!=generation)return;
+                String actual=activePackage();
+                if(AppBackgroundPolicy.verified(target,launcher,actual))callback.success(Json.obj("operation_id",id,"app_backgrounded",true,"foreground_package",actual,"effect_verified",true));
+                else if(SystemClock.elapsedRealtime()>=limit)callback.failure("HOME submitted; foreground outcome unknown");
+                else service.handler.postDelayed(this,100);
+            } },100);
         }catch(Exception error) { callback.failure(error.getMessage()); }
     }
     void swipe(Frame frame,float x,float y,float endX,float endY,long duration,Result<JSONObject> callback) {

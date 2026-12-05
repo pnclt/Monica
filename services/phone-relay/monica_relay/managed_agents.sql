@@ -21,3 +21,11 @@ CREATE TABLE IF NOT EXISTS managed_agent_sent(
  agent_id text NOT NULL REFERENCES managed_agents,conversation_hash text NOT NULL,text_hash text NOT NULL,
  sent_at_ms bigint NOT NULL,run_id text NOT NULL REFERENCES managed_agent_runs,
  PRIMARY KEY(agent_id,conversation_hash,text_hash));
+CREATE TABLE IF NOT EXISTS managed_agent_contexts(
+ context_id text PRIMARY KEY,account_id text NOT NULL REFERENCES accounts,
+ agent_id text NOT NULL REFERENCES managed_agents,device_id text NOT NULL REFERENCES devices,
+ package text NOT NULL,conversation_hash text NOT NULL,config_version bigint NOT NULL,
+ turns jsonb NOT NULL DEFAULT '[]',updated_at_ms bigint NOT NULL,expires_at_ms bigint NOT NULL,
+ UNIQUE(account_id,agent_id,device_id,package,conversation_hash,config_version));
+CREATE INDEX IF NOT EXISTS managed_agent_context_expiry ON managed_agent_contexts(expires_at_ms);
+CREATE INDEX IF NOT EXISTS managed_agent_context_recent ON managed_agent_contexts(agent_id,updated_at_ms DESC);

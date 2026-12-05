@@ -32,6 +32,7 @@
         "observe",
         "app.open",
         "notification.open",
+        "app.background",
         "back",
         "tap",
         "swipe",
@@ -183,7 +184,7 @@
       "if": {
         "properties": {
           "name": {
-            "const": "back"
+            "enum": ["back", "app.background"]
           }
         }
       },

@@ -35,7 +35,7 @@ final class AgentContracts {
                     point("x");point("y");point("end_x");point("end_y");integer("duration_ms",100,1500);break;
                 case "input": keys.add("text");String text=json.getString("text");if(text.isEmpty()||text.length()>2000)throw new IllegalArgumentException("模型输入长度须为1至2000字符");break;
                 case "wait": keys.add("duration_ms");integer("duration_ms",100,3000);break;
-                case "back": break;
+                case "back":case "app.background": break;
                 case "wechat_read_chat":
                     keys.addAll(Arrays.asList("chat_name","return_home"));
                     String name=json.getString("chat_name");if(name.trim().isEmpty()||name.length()>80)throw new IllegalArgumentException("会话名称须为1至80字符");

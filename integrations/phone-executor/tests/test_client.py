@@ -132,6 +132,15 @@ class PureContractTests(unittest.TestCase):
         self.assertEqual(command['expires_at_ms'],grant['expires_at_ms'])
         with self.assertRaises(ValueError):phone.build_command('pixel6',grant,'app.open',{'package':'com.tencent.mm'})
 
+    def test_background_requires_verified_target_frame_and_no_arbitrary_destination(self):
+        grant,source=lease(),observation()
+        command=phone.build_command('pixel6',grant,'app.background',{},source)
+        self.assertEqual(command['preconditions']['frame_id'],source['result']['frame']['frame_id'])
+        with self.assertRaises(ValueError):phone.build_command('pixel6',grant,'app.background',{})
+        with self.assertRaises(ValueError):phone.build_command('pixel6',grant,'app.background',{'package':'other.app'},source)
+        del command['preconditions']['frame_id']
+        with self.assertRaises(ValueError):phone.validate_command(command,'pixel6')
+
     def test_payload_idempotency_identity_and_finite_json_checks(self):
         value=phone.build_command('pixel6',lease(),'capture')
         for mutate in (lambda v:v.update(device_id='other'), lambda v:v.update(fence=999),

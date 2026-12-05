@@ -5,6 +5,7 @@
     "observe",
     "app.open",
     "notification.open",
+    "app.background",
     "back",
     "tap",
     "swipe",

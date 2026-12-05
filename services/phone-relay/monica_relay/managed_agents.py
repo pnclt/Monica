@@ -17,6 +17,11 @@ from .core import CAPABILITIES,RelayError,canonical,exact,fail,now_ms,sha
 from .db import one,many
 from .product_db import FOREVER
 
+CONTEXT_TTL_MS=24*60*60*1000
+CONTEXT_TURNS=8
+CONTEXT_CHARS=12000
+CONTEXT_SESSIONS=128
+
 
 class ManagedAgents:
     def __init__(self,relay,config):
@@ -140,6 +145,7 @@ class ManagedAgents:
         for lease in many(c,"SELECT * FROM leases WHERE principal_id=%s AND closed=false FOR UPDATE",(row["principal_id"],)):
             self.db._close_lease(c,lease,"Managed Agent stopped or edited")
         c.execute("UPDATE relay_model_jobs SET status='cancelled',messages=NULL,action=NULL WHERE agent_id=%s AND status IN ('queued','claimed')",(row['agent_id'],))
+        c.execute('DELETE FROM managed_agent_contexts WHERE agent_id=%s',(row['agent_id'],))
 
     def set_enabled(self,user,agent_id,enabled):
         if type(enabled) is not bool:fail(422,"invalid_request","Enabled must be a boolean")
@@ -175,12 +181,71 @@ class ManagedAgents:
             return {"items":[{key:row[key] for key in keys} for row in rows],"next_cursor":str(rows[-1]["started_at_ms"]) if more else None}
 
     def stage(self,run_id,stage,**fields):
-        allowed={"command_id","name","status","reason_code","elapsed_ms","prompt_tokens","completion_tokens","total_tokens","input_verified","chat_verified","reply_verified","action"}
+        allowed={"command_id","name","status","reason_code","elapsed_ms","prompt_tokens","completion_tokens","total_tokens","input_verified","chat_verified","reply_verified","action","context_turns","context_chars","identity_source","history_source","context_stored","app_backgrounded"}
         value={"stage":stage,"at_ms":now_ms(),**{key:item for key,item in fields.items() if key in allowed}}
         with self.db.connect() as c:c.execute("UPDATE managed_agent_runs SET stages=stages||%s WHERE run_id=%s",(Jsonb([value]),run_id))
 
     def finish(self,run_id,state,reason=None,usage=None,feedback=None):
         with self.db.connect() as c:c.execute("UPDATE managed_agent_runs SET state=%s,reason_code=%s,usage=%s,finished_at_ms=%s,elapsed_ms=%s-started_at_ms,feedback=%s WHERE run_id=%s AND state='running'",(state,reason,Jsonb(usage or {}),now_ms(),now_ms(),Jsonb(feedback) if feedback else None,run_id))
+
+    def _context_authority(self,c,row,message):
+        current=one(c,'SELECT * FROM managed_agents WHERE agent_id=%s AND account_id=%s FOR UPDATE',(row['agent_id'],row['account_id']))
+        if not current or not current['enabled'] or current['updated_at_ms']!=row['updated_at_ms'] or current['device_id']!=row['device_id']:fail(409,'agent_config_changed','Context belongs to another managed configuration')
+        actor=self.db._auth(c,TrustedCredential(current['identity_id']),'agent')
+        device,grant=self.db._grant(c,actor,current['device_id'],'events.read')
+        if message['package'] not in set(current['packages'])&set(device['allowed_packages'])&set(grant['packages']) or not set(current['capabilities'])<=set(device['capabilities'])&set(grant['capabilities']):fail(403,'forbidden','Context is outside current phone permissions')
+        self._bot_policy(c,current)
+
+    @staticmethod
+    def _context_id(row,message):
+        return sha(canonical([row['account_id'],row['agent_id'],row['device_id'],message['package'],message['conversation_hash'],row['updated_at_ms']]))
+
+    @staticmethod
+    def _context_messages(turns):
+        messages=[]
+        for turn in turns:
+            messages.extend([{'role':'user','content':canonical({'historical_notification_data':turn['user']})},{'role':'assistant','content':canonical({'action':'reply','text':turn['assistant']})}])
+        return messages
+
+    @staticmethod
+    def _fresh_context_turns(turns):
+        return [turn for turn in turns if isinstance(turn,dict) and type(turn.get('at_ms')) is int and turn['at_ms']>now_ms()-CONTEXT_TTL_MS]
+
+    def context_load(self,row,message):
+        with self.db.connect() as c:
+            self._context_authority(c,row,message)
+            c.execute('DELETE FROM managed_agent_contexts WHERE agent_id=%s AND expires_at_ms<=%s',(row['agent_id'],now_ms()))
+            if not message.get('history_reusable'):return []
+            record=one(c,'SELECT turns FROM managed_agent_contexts WHERE context_id=%s',(self._context_id(row,message),))
+            if not record:return []
+            turns=self._fresh_context_turns(record['turns'])
+            if turns!=record['turns']:
+                if turns:c.execute('UPDATE managed_agent_contexts SET turns=%s WHERE context_id=%s',(Jsonb(turns),self._context_id(row,message)))
+                else:c.execute('DELETE FROM managed_agent_contexts WHERE context_id=%s',(self._context_id(row,message),))
+            return self._context_messages(turns)
+
+    def context_store(self,row,message,run_id):
+        with self.db.connect() as c:
+            self._context_authority(c,row,message)
+            c.execute('DELETE FROM managed_agent_contexts WHERE agent_id=%s AND expires_at_ms<=%s',(row['agent_id'],now_ms()))
+            if not message.get('history_reusable'):return {'context_stored':False,'reason_code':'identity_ambiguous','context_turns':0,'context_chars':0}
+            if not row['allow_reply'] or 'ui.control' not in row['capabilities']:fail(409,'reply_not_verified','Read-only feedback cannot enter sent conversation memory')
+            run=one(c,'SELECT * FROM managed_agent_runs WHERE run_id=%s AND agent_id=%s AND account_id=%s AND device_id=%s',(run_id,row['agent_id'],row['account_id'],row['device_id']))
+            feedback=(run or {}).get('feedback') or {}
+            if not run or run['config_version']!=row['updated_at_ms'] or run['message_hash']!=message['message_hash'] or run['state']!='completed' or run['reason_code']!='reply_verified' or feedback.get('source')!='model' or feedback.get('sent') is not True or feedback.get('verified') is not True or not isinstance(feedback.get('text'),str):
+                fail(409,'reply_not_verified','Only verified sent replies can enter conversation memory')
+            identity=self._context_id(row,message)
+            prior=one(c,'SELECT turns FROM managed_agent_contexts WHERE context_id=%s FOR UPDATE',(identity,))
+            turns=self._fresh_context_turns(prior['turns']) if prior else []
+            if not any(turn['run_id']==run_id for turn in turns):turns.append({'run_id':run_id,'at_ms':now_ms(),'user':{'text':message['text'],'sender':message['sender'],'is_group':message['is_group']},'assistant':feedback['text']})
+            while turns and (len(turns)>CONTEXT_TURNS or sum(len(item['content']) for item in self._context_messages(turns))>CONTEXT_CHARS):turns.pop(0)
+            if not turns:
+                c.execute('DELETE FROM managed_agent_contexts WHERE context_id=%s',(identity,))
+                return {'context_stored':False,'reason_code':'context_turn_too_large','context_turns':0,'context_chars':0}
+            now=now_ms()
+            c.execute('INSERT INTO managed_agent_contexts(context_id,account_id,agent_id,device_id,package,conversation_hash,config_version,turns,updated_at_ms,expires_at_ms) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(context_id) DO UPDATE SET turns=excluded.turns,updated_at_ms=excluded.updated_at_ms,expires_at_ms=excluded.expires_at_ms',(identity,row['account_id'],row['agent_id'],row['device_id'],message['package'],message['conversation_hash'],row['updated_at_ms'],Jsonb(turns),now,now+CONTEXT_TTL_MS))
+            c.execute('DELETE FROM managed_agent_contexts WHERE context_id IN (SELECT context_id FROM managed_agent_contexts WHERE agent_id=%s ORDER BY updated_at_ms DESC,context_id DESC OFFSET %s)',(row['agent_id'],CONTEXT_SESSIONS))
+            return {'context_stored':True,'context_turns':len(turns),'context_chars':sum(len(item['content']) for item in self._context_messages(turns))}
 
     def live(self,agent_id):
         with self.db.connect() as c:
@@ -206,7 +271,7 @@ class ManagedAgents:
                 c.execute("UPDATE managed_agents SET cursor_id=%s WHERE agent_id=%s",(event["cursor_id"],agent_id))
                 message=notification_message(event["raw"],row["trigger"],row["enabled_at_ms"],packages)
                 if not message:continue
-                if one(c,"SELECT 1 FROM managed_agent_sent WHERE agent_id=%s AND conversation_hash=%s AND text_hash=%s AND sent_at_ms>%s",(agent_id,sha(message["conversation"]),sha(message["text"]),now_ms()-300000)):continue
+                if one(c,"SELECT 1 FROM managed_agent_sent WHERE agent_id=%s AND conversation_hash=%s AND text_hash=%s AND sent_at_ms>%s",(agent_id,sha(message['conversation']),sha(message["text"]),now_ms()-300000)):continue
                 identity=str(uuid.uuid4())
                 # Freeze only allowlisted public configuration while the Agent row
                 # is locked. Historical runs never reconstruct it from live policy.
@@ -268,6 +333,7 @@ class ManagedAgents:
                     def pending():
                         with self.db.connect() as c:
                             self.model_jobs()._reap(c)
+                            c.execute('DELETE FROM managed_agent_contexts WHERE expires_at_ms<=%s',(now_ms(),))
                             return many(c,"SELECT a.agent_id,a.device_id FROM managed_agents a JOIN product_identities i USING(identity_id) WHERE a.enabled=true AND i.revoked=false ORDER BY a.updated_at_ms,a.agent_id")
                     rows=await asyncio.to_thread(pending);grouped={}
                     for row in rows:grouped.setdefault(row["device_id"],[]).append(row["agent_id"])

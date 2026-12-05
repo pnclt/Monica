@@ -21,7 +21,7 @@ public final class RelayConnectionService extends Service {
     final ExecutorService io=Executors.newSingleThreadExecutor(),uploads=Executors.newSingleThreadExecutor();
     private final ExecutorService screenIo=Executors.newSingleThreadExecutor();private final AtomicReference<ScreenPacket> pendingScreen=new AtomicReference<>();private final AtomicBoolean screenDraining=new AtomicBoolean();private final AtomicInteger controlPending=new AtomicInteger();
     private static final class ScreenPacket { final JSONObject frame;final java.util.function.BooleanSupplier live;final int epoch;final WebSocket socket;final ProductNetwork auth;final String channel;ScreenPacket(JSONObject frame,java.util.function.BooleanSupplier live,int epoch,WebSocket socket,ProductNetwork auth,String channel) { this.frame=frame;this.live=live;this.epoch=epoch;this.socket=socket;this.auth=auth;this.channel=channel; } }
-    RelayConfig config;RelayStore store;RelayDispatcher dispatcher;
+    RelayConfig config;RelayStore store;RelayDispatcher dispatcher;final AccessibilityScreenStream screen=new AccessibilityScreenStream(this);
     private final RelayWorkGate uploadGate=new RelayWorkGate();
     JSONArray identityPackages=new JSONArray(),identityCapabilities=new JSONArray();
     private OkHttpClient client;private WebSocket socket;private ProductNetwork product;private String channelId;
@@ -98,8 +98,8 @@ public final class RelayConnectionService extends Service {
             } else if("lease_revoked".equals(type))dispatcher.revoke(data.getString("session_id"),data.getLong("fence"),data.optString("reason","租约撤销"));
             else if("lease_updated".equals(type))dispatcher.leaseUpdated(data.getJSONObject("lease"));
             else if("cancel".equals(type))dispatcher.cancel(data.getString("command_id"));
-            else if("screen_start".equals(type))ScreenStreamService.remoteStart(this,data);
-            else if("screen_stop".equals(type))ScreenStreamService.remoteStop(this,data);
+            else if("screen_start".equals(type)) { if(ScreenStreamService.ready())ScreenStreamService.remoteStart(this,data);else screen.start(data); }
+            else if("screen_stop".equals(type)) { if(screen.active())screen.remoteStop(data);else ScreenStreamService.remoteStop(this,data); }
             else if("control_policy".equals(type)) { RelayJson.keys(data,"type","protocol","control_paused");if(!(data.get("control_paused") instanceof Boolean))throw new IllegalArgumentException("Invalid control policy");serverPaused=data.getBoolean("control_paused");if(serverPaused) { uploadGate.invalidate();dispatcher.localStop("工作台已暂停控制"); }update(connectionText()); }
             else if("command".equals(type)) {
                 if(!RelayConfig.PROTOCOL.equals(data.optString("protocol"))||data.getLong("connection_generation")!=generation)throw new IllegalArgumentException("Stale connection command");dispatcher.receive(data);
@@ -117,7 +117,7 @@ public final class RelayConnectionService extends Service {
         try {
             AgentAccessibilityService service=AgentAccessibilityService.instance;boolean access=service!=null&&service.controller!=null&&ServiceAccess.enabled(this);String pkg="unknown";if(access)try { pkg=service.controller.activePackage(); }catch(Exception ignored) { }
             String selected=android.provider.Settings.Secure.getString(getContentResolver(),android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
-            JSONObject permissions=Json.obj("accessibility",access,"notification_access",MonitorController.hasAccess(this),"input_method",selected!=null&&selected.startsWith(getPackageName()+"/"),"local_allowed_packages",config.packages,"control_paused",MainActivity.paused(this),"foreground_package",pkg,"screen_stream",ScreenStreamService.ready());
+            JSONObject permissions=Json.obj("accessibility",access,"notification_access",MonitorController.hasAccess(this),"input_method",selected!=null&&selected.startsWith(getPackageName()+"/"),"local_allowed_packages",config.packages,"control_paused",MainActivity.paused(this),"foreground_package",pkg,"screen_stream",access,"screen_stream_active",screen.active()||(ScreenStreamService.instance!=null&&ScreenStreamService.instance.streaming()),"screen_stream_mode",ScreenStreamService.ready()?"media_projection":access?"accessibility":"unavailable");
             String current=RelayJson.canonical(permissions);if(!force&&current.equals(lastCapabilities))return;lastCapabilities=current;
             send(Json.obj("type","capabilities","protocol",RelayConfig.PROTOCOL,"commands",new JSONArray(RelayDispatcher.COMMANDS),"permissions",permissions,"install_id",store.installId(),"execution_epoch",dispatcher.executionEpoch));
         }catch(Exception e) { update("授权状态暂时无法同步"); }

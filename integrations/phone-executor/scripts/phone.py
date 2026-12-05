@@ -29,7 +29,7 @@ COMMAND_LIMIT = 256 * 1024
 RESOURCES = Path(__file__).resolve().parents[1] / 'references'
 TERMINAL_STATES = frozenset(('executed', 'failed', 'expired', 'cancelled', 'unknown'))
 EXECUTION_STATES = TERMINAL_STATES | frozenset(('accepted', 'prepared', 'dispatched'))
-FRAME_ACTIONS = frozenset(('tap', 'swipe', 'back', 'input_text'))
+FRAME_ACTIONS = frozenset(('tap', 'swipe', 'back', 'input_text', 'app.background'))
 KNOWN_ERRORS = frozenset(('unauthenticated','forbidden','device_offline','lease_conflict',
     'stale_fence','policy_changed','expired','clock_skew','frame_stale','page_changed',
     'wrong_foreground','permission_required','screen_locked','existing_draft','unsupported',

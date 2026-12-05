@@ -38,6 +38,8 @@ Capture/observe result: `{frame:{frame_id,sha256,width,height,package,captured_a
 
 `app.open` only launches lease target package, then reports actual foreground match. `notification.open` requires an active notification for that package. `input_text` preserves existing draft unless exact expected_previous_text is explicitly provided; password restrictions remain. Opening own package is permitted if granted for fixture tests. No implicit WeChat-only model workflow.
 
+`app.background` is an optional advertised v1 command with empty parameters, `ui.control` and the same verified target-frame preconditions as `back`. It submits the Android Home action and only verifies return to the default launcher; it does not capture or operate outside the lease target. Success requires `app_backgrounded:true`; an uncertain result is never retried. A notification worker can use it after a verified reply so subsequent WeChat messages can generate background notifications. Existing phones without the advertised command must not receive it.
+
 Events: phone `{type:"events",protocol,install_id,events:[{event_id,local_seq,raw:{...}}]}`; server persists then sends `{type:"events_ack",protocol,install_id,acked_seq}`. ACK is highest contiguous persisted seq, not maximum received over gaps. local_seq is persistent per install; phone deletes only ACKed rows. Duplicate event IDs do not trigger duplicate events. Existing notification parser raw event structure remains unchanged. No existing-notification replay as new posts.
 
 ## Runtime and limits

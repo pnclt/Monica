@@ -8,7 +8,7 @@ import java.util.*;
 
 /** Deterministic one-command adapter. No agent loop, model, background goal or stale-action retry. */
 final class RelayDispatcher {
-    static final String[] COMMANDS={"app.open","capture","observe","tap","swipe","back","input_text","notification.open"};
+    static final String[] COMMANDS={"app.open","capture","observe","tap","swipe","back","input_text","notification.open","app.background"};
     private final RelayConnectionService bridge;
     private final RelayWorkGate acceptanceGate=new RelayWorkGate();
     private final ArrayDeque<JSONObject> queue=new ArrayDeque<>();
@@ -86,7 +86,7 @@ final class RelayDispatcher {
         long issued=RelayJson.integer(c,"issued_at_ms",0,Long.MAX_VALUE),expires=RelayJson.integer(c,"expires_at_ms",0,Long.MAX_VALUE);if(expires<=issued||expires-issued>120000)throw new IllegalArgumentException("Invalid TTL");
         String name=c.getString("name");JSONObject p=c.getJSONObject("parameters"),pre=c.getJSONObject("preconditions");
         switch(name) {
-            case "capture":case "back":RelayJson.keys(p);break;
+            case "capture":case "back":case "app.background":RelayJson.keys(p);break;
             case "observe":RelayJson.keys(p,"include_content");if(!(p.get("include_content") instanceof Boolean))throw new IllegalArgumentException("include_content must be boolean");break;
             case "app.open":RelayJson.keys(p,"package");if(!p.getString("package").matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+"))throw new IllegalArgumentException("Invalid package");break;
             case "notification.open":RelayJson.keys(p,"notification_key");if(!(p.get("notification_key") instanceof String)||p.getString("notification_key").isEmpty()||p.getString("notification_key").length()>4096)throw new IllegalArgumentException("Notification key invalid");break;
@@ -95,7 +95,7 @@ final class RelayDispatcher {
             case "input_text":RelayJson.keys(p,"text","expected_previous_text");if(!(p.get("text") instanceof String)||(!p.isNull("expected_previous_text")&&!(p.get("expected_previous_text") instanceof String)))throw new IllegalArgumentException("Text must be string");int n=p.getString("text").length();if(n<1||n>2000||(!p.isNull("expected_previous_text")&&p.getString("expected_previous_text").length()>8000))throw new IllegalArgumentException("Invalid text length");break;
             default:throw new IllegalArgumentException("Unsupported command");
         }
-        if(Arrays.asList("tap","swipe","back","input_text").contains(name))RelayJson.keys(pre,"frame_id","frame_sha256","foreground_package","execution_epoch");
+        if(Arrays.asList("tap","swipe","back","input_text","app.background").contains(name))RelayJson.keys(pre,"frame_id","frame_sha256","foreground_package","execution_epoch");
         else if(pre.length()>0)RelayJson.keys(pre,"frame_id","frame_sha256","foreground_package","execution_epoch");
     }
     private static float point(JSONObject object,String key) throws Exception { Object raw=object.get(key);if(!(raw instanceof Number))throw new IllegalArgumentException("Coordinate must be numeric");double d=((Number)raw).doubleValue();if(!Double.isFinite(d)||d<0||d>=1)throw new IllegalArgumentException("Coordinate outside frame");return (float)d; }
@@ -106,7 +106,7 @@ final class RelayDispatcher {
             bridge.main.postDelayed(this::next,75);return;
         }
         if(session!=null&&leaseExpiry>0&&now()>=leaseExpiry) { bridge.store.revoke(session,fence);resetController();session=null;lease=null;sources.clear();executionEpoch=bridge.store.nextEpoch(); }
-        active=queue.remove();submitted=false;JSONObject c=command(active);
+        active=queue.remove();ScreenStreamService.commandStarting();submitted=false;JSONObject c=command(active);
         try {
             if(MainActivity.paused(bridge)||bridge.serverPaused)throw new Guard("policy_changed",bridge.serverPaused?"工作台已暂停远程控制":"手机已暂停远程控制");
             if(bridge.store.cancelled(c.getString("command_id")))throw new Guard("cancelled","指令已取消");
@@ -130,6 +130,7 @@ final class RelayDispatcher {
         }catch(Guard e) { finish(e.code.equals("expired")?"expired":e.code.equals("cancelled")?"cancelled":"failed",new JSONObject(),e.code,e.getMessage()); }catch(Exception e) { finish("failed",new JSONObject(),"invalid_command","执行参数或状态无效"); }
     }
     private boolean live(String id) { return !MainActivity.paused(bridge)&&!bridge.serverPaused&&active!=null&&id.equals(command(active).optString("command_id"))&&generation==bridge.generation&&generation>0&&now()<deadline&&lease!=null&&now()<leaseExpiry&&service!=null&&service.controller.sessionToken()==controllerToken&&!bridge.store.revoked(session)&&!bridge.store.cancelled(id); }
+    boolean commandBusy() { return active!=null||!queue.isEmpty(); }
     private long now() { return bridge.serverNow(); }
     private static boolean contains(JSONArray a,String v) { for(int i=0;i<a.length();i++)if(v.equals(a.optString(i)))return true;return false; }
     private void open(JSONObject c,String target) throws Exception {
@@ -174,11 +175,12 @@ final class RelayDispatcher {
                 try {
                     JSONObject continuity=FrameComparison.compare(source.file,fresh,checked);run.event("frame_continuity",continuity);if(!continuity.getBoolean("same_enough")) { finish("failed",continuity,"page_changed","页面变化，旧动作未执行");return; }
                     prepare();service.controller.onDispatched=()->{if(live(id))emit(active,"dispatched",Json.obj("submitted",true,"effect_verified",false),null,null);};
-                    PhoneController.Result<JSONObject> callback=new PhoneController.Result<JSONObject>() { public void success(JSONObject result) { if(live(id))finish("executed",result,null,null); }public void failure(String error) { if(live(id))finish("failed",new JSONObject(),classify(error),error); } };
+                    PhoneController.Result<JSONObject> callback=new PhoneController.Result<JSONObject>() { public void success(JSONObject result) { if(live(id))finish("executed",result,null,null); }public void failure(String error) { if(live(id))finish("app.background".equals(name)&&submitted?"unknown":"failed",new JSONObject(),"app.background".equals(name)&&submitted?"effect_unknown":classify(error),error); } };
                     switch(name) {
                         case "tap":service.controller.tap(fresh,point(p,"x")*fresh.bitmap.getWidth(),point(p,"y")*fresh.bitmap.getHeight(),callback);break;
                         case "swipe":service.controller.swipe(fresh,point(p,"x")*fresh.bitmap.getWidth(),point(p,"y")*fresh.bitmap.getHeight(),point(p,"end_x")*fresh.bitmap.getWidth(),point(p,"end_y")*fresh.bitmap.getHeight(),p.getLong("duration_ms"),callback);break;
                         case "back":service.controller.back(fresh,callback);break;
+                        case "app.background":ScreenStreamService.stopAll("app_backgrounded");service.controller.background(fresh,callback);break;
                         case "input_text":AgentInputMethodService.commit(service.controller,p.getString("text"),p.isNull("expected_previous_text")?null:p.getString("expected_previous_text"),callback);break;
                     }
                 }catch(Exception e) { finish("failed",new JSONObject(),"invalid_command","动作校验失败，未重试"); }

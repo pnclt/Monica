@@ -25,9 +25,11 @@ public final class ScreenStreamService extends Service {
     private volatile int sourceWidth,sourceHeight,width,height;private int density;private volatile boolean encoding;private long lastFrame,seq;
     private final ScreenStreamPolicy.FrameClock frameClock=new ScreenStreamPolicy.FrameClock();private volatile long lastRealImageElapsed;private long streamStarted,lastRefreshElapsed;private volatile long lastClockLog;private boolean clockLogged;
     private final Runnable watch=new Runnable() { public void run() { if(!authorized)return;if(!checkScope()) { if(authorized)main.postDelayed(this,100);return; }if(request!=null) { long now=SystemClock.elapsedRealtime();if(ScreenStreamPolicy.stalled(now,lastRealImageElapsed,streamStarted)) { stop("capture_stalled");return; }if(ScreenStreamPolicy.refreshDue(now,lastRealImageElapsed,lastRefreshElapsed,streamStarted,encoding))freshSurface(); }main.postDelayed(this,100); } };
+    boolean streaming() { return request!=null; }
+    static void commandStarting() { RelayConnectionService b=RelayConnectionService.instance;if(b!=null)b.screen.invalidateFrames();ScreenStreamService s=instance;if(s!=null)s.epoch++; }
     static boolean ready() { ScreenStreamService s=instance;return s!=null&&s.authorized; }
-    static void foregroundChanged() { ScreenStreamService s=instance;if(s!=null&&s.authorized)s.main.post(()->{if(s.authorized)s.checkScope();}); }
-    static void stopAll(String code) { ScreenStreamService s=instance;if(s!=null) { if(Looper.myLooper()==Looper.getMainLooper())s.stop(code);else s.main.post(()->s.stop(code)); } }
+    static void foregroundChanged() { RelayConnectionService b=RelayConnectionService.instance;if(b!=null)b.main.post(b.screen::foregroundChanged);ScreenStreamService s=instance;if(s!=null&&s.authorized)s.main.post(()->{if(s.authorized)s.checkScope();}); }
+    static void stopAll(String code) { RelayConnectionService b=RelayConnectionService.instance;if(b!=null) { if(Looper.myLooper()==Looper.getMainLooper())b.screen.stop(code);else b.main.post(()->b.screen.stop(code)); }ScreenStreamService s=instance;if(s!=null) { if(Looper.myLooper()==Looper.getMainLooper())s.stop(code);else s.main.post(()->s.stop(code)); } }
     static void remoteStart(RelayConnectionService bridge,JSONObject value) {
         String id=value.optString("stream_id","");
         try {
@@ -53,7 +55,7 @@ public final class ScreenStreamService extends Service {
         if(authorized)return START_NOT_STICKY;
         try {
             bridge=RelayConnectionService.instance;if(bridge==null||bridge.generation<=0||MainActivity.paused(this)||bridge.serverPaused)throw new SecurityException("Connect and resume first");
-            binding=intent.getStringExtra("binding");connectionGeneration=intent.getLongExtra("generation",0);if(!bridge.store.bindingValid(binding)||bridge.generation!=connectionGeneration)throw new SecurityException("Consent scope changed");
+            bridge.screen.stop("mode_changed");binding=intent.getStringExtra("binding");connectionGeneration=intent.getLongExtra("generation",0);if(!bridge.store.bindingValid(binding)||bridge.generation!=connectionGeneration)throw new SecurityException("Consent scope changed");
             NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel("screen_stream","实时投屏",NotificationManager.IMPORTANCE_LOW));
             PendingIntent stop=PendingIntent.getService(this,92,new Intent(this,ScreenStreamService.class).setAction("stop"),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
             PendingIntent open=PendingIntent.getActivity(this,93,new Intent(this,MainActivity.class),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
