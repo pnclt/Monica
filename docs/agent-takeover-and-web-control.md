@@ -59,4 +59,8 @@ Codex Bot 运行官方 Codex CLI，使用完整消息上下文产生 JSON，手�
 
 代码验证：相关服务端 40 项、后台命令权限及重连 2 项、Skill 客户端 23 项、控制台 12 项通过；Android host/编译/同签名与私密资源扫描通过。真实微信接收、模型回答、实际发送、下一条消息处理及普通画面重连无需弹框仍须在生产验证，不用这些软件测试替代。
 
+生产部署与手机更新：2026-12-05，[部署 47501027990](https://github.com/pnclt/Monica/actions/runs/47501027990)成功，运行提交为 `c9023944cda91cf9dc4ca00dd40deddafd3a57a5`。公开 APK 为 0.8.2 / versionCode 11，31,566,859 字节，SHA-256 `1daea5d1787d6f85cca71ed4a4b37fd3022bc8fe164e33812ec99959b541037d`；Pixel 6 已通过保留数据的覆盖安装更新到该版本。
+
+更新后通过公网签名接口核实：手机在线，无障碍、通知与输入法权限保留，`app.background` 已公布，默认 `screen_stream_mode=accessibility`；本机 Codex Bot 进程存活，ECS 的 Bot 状态返回在线。此时手机仍锁屏，工作台会话已过期并显示登录页；未绕过锁屏或重置账户，尚未完成生产 Agent 启用及真实微信回复验收。下一步由所有者登录、手动解锁后，继续核实配置、启用并使用新消息验证两轮聊天；不补发旧通知。
+
 依据：[Android 无障碍截图](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#takeScreenshot(int,%20java.util.concurrent.Executor,%20android.accessibilityservice.AccessibilityService.TakeScreenshotCallback))、[Android MediaProjection](https://developer.android.com/media/grow/media-projection)、[千问文本生成](https://www.alibabacloud.com/help/en/model-studio/text-generation)、[Codex 非交互模式](https://learn.chatgpt.com/docs/non-interactive-mode)。
