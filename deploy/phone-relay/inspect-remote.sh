@@ -455,7 +455,7 @@ SELECT json_build_object(
   ) ORDER BY s.ordinality) FROM (
     SELECT stage.value,stage.ordinality
     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.stages)='array' THEN r.stages ELSE '[]'::jsonb END) WITH ORDINALITY AS stage(value,ordinality)
-    WHERE stage.value->>'stage' IN ('notification_claimed','notification_chat_verified','notification_chat_check_failed','context_identity_ambiguous','context_loaded','model_request','waiting_bot','model_response','command_prepared','command_receipt','send_attempt','reply_effect_verified','context_saved','context_save_failed','app_background_completed','app_background_unsupported','app_background_failed')
+    WHERE stage.value->>'stage' IN ('notification_claimed','notification_chat_verified','notification_chat_waiting','notification_chat_check_failed','context_identity_ambiguous','context_loaded','model_request','waiting_bot','model_response','command_prepared','command_receipt','send_attempt','reply_effect_verified','context_saved','context_save_failed','app_background_completed','app_background_unsupported','app_background_failed')
     ORDER BY stage.ordinality DESC LIMIT 24
   ) s),'[]'::json))
 FROM (SELECT account_id,run_id,agent_id,device_id,config_version,state,reason_code,started_at_ms,finished_at_ms,elapsed_ms,stages

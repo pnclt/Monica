@@ -27,7 +27,7 @@ class InspectionTests(unittest.TestCase):
         self.assertIn("statement_timeout = '2500ms'",query);self.assertIn("lock_timeout = '500ms'",query)
         self.assertIn('FROM public.managed_agents a',query);self.assertIn('FROM public.managed_agent_runs',query)
         self.assertIn('LIMIT 24',query);self.assertEqual(query.count('LIMIT 10'),2)
-        for field in ('account_id','agent_id','device_id','config_version','enabled','model_provider','model_transport','bot_identity_id','reason_code','notification_chat_check_failed','perception_trustworthy','chat_title_present','visible_line_count'):
+        for field in ('account_id','agent_id','device_id','config_version','enabled','model_provider','model_transport','bot_identity_id','reason_code','notification_chat_check_failed','notification_chat_waiting','perception_trustworthy','chat_title_present','visible_line_count'):
             self.assertIn(field,query)
         for forbidden in ('role_prompt','model_secret','api_key','config_snapshot','feedback','notification_key','visible_text_lines','sender','raw','messages','.turns','SELECT *'):
             self.assertNotIn(forbidden,query)
@@ -57,6 +57,7 @@ class InspectionTests(unittest.TestCase):
                 connection.execute(sql.SQL('CREATE TABLE {}.managed_agent_runs(account_id text,run_id text,agent_id text,device_id text,config_version bigint,state text,reason_code text,started_at_ms bigint,finished_at_ms bigint,elapsed_ms bigint,stages jsonb,feedback jsonb)').format(sql.Identifier(schema)))
                 connection.execute(sql.SQL('INSERT INTO {}.managed_agents VALUES(%s,%s,%s,%s,true,true,1,%s,%s,%s)').format(sql.Identifier(schema)),('owner',agent,identity,device,Jsonb({'provider':'codex_bot','transport':'relay','model':'codex','bot_identity_id':identity,'api_key':'SYNTHETIC_PRIVATE_KEY'}),'SYNTHETIC_PRIVATE_ROLE','SYNTHETIC_PRIVATE_SECRET'))
                 stages=[{'stage':'notification_chat_check_failed','at_ms':100+i,'reason_code':'notification_message_unverified','perception_trustworthy':True,'chat_title_present':True,'visible_line_count':12,'text':'SYNTHETIC_PRIVATE_NOTICE'} for i in range(30)]
+                stages[-1]['stage']='notification_chat_waiting'
                 stages.append({'stage':'PRIVATE_STAGE','text':'SYNTHETIC_PRIVATE_NOTICE'})
                 connection.execute(sql.SQL('INSERT INTO {}.managed_agent_runs VALUES(%s,%s,%s,%s,1,%s,%s,100,200,100,%s,%s)').format(sql.Identifier(schema)),('owner',run,agent,device,'failed','notification_message_unverified',Jsonb(stages),Jsonb({'text':'SYNTHETIC_PRIVATE_FEEDBACK'})))
                 cursor=connection.execute(query.replace('public.managed_',schema+'.managed_'))
@@ -67,6 +68,7 @@ class InspectionTests(unittest.TestCase):
                 self.assertEqual(len(records),2);self.assertTrue(records[0]['enabled']);self.assertEqual(records[0]['model_ref'],'codex')
                 self.assertEqual(records[1]['agent_id'],agent);self.assertEqual(records[1]['device_id'],device);self.assertEqual(records[1]['reason_code'],'notification_message_unverified')
                 self.assertEqual(len(records[1]['stages']),24);self.assertEqual(records[1]['stages'][0]['at_ms'],106)
+                self.assertEqual(records[1]['stages'][-1]['stage'],'notification_chat_waiting')
                 self.assertNotIn('SYNTHETIC_PRIVATE_',json.dumps(records))
             finally:
                 connection.execute('ROLLBACK')
